@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const league = require('./league');
+const autorefRules = require('./autoref-rules');
 
 const DISCORD_API = 'https://discord.com/api/v10';
 const DISCORD_CLIENT_ID = (process.env.DISCORD_CLIENT_ID || '1578572263429505185').trim();
@@ -740,6 +741,8 @@ async function handleSiteApi(req, res, deps) {
       playersLoaded: players.size,
       statsUpdatedAt: statsUpdatedAt || null,
       league: summary ? { season: summary.season, teams: summary.teamCount, updatedAt: summary.updatedAt } : null,
+      webhookConfigured: autorefRules.hasMatchWebhook(),
+      bansCount: autorefRules.listBans().length,
     }, req);
     return true;
   }
@@ -911,6 +914,24 @@ async function handleSiteApi(req, res, deps) {
     }
     if (processedMatches.has(matchId)) {
       const previous = processedMatches.get(matchId) || {};
+      let webhookPosted = Boolean(previous.webhookPosted);
+      let webhookError = previous.webhookError || '';
+      if (body.complete !== false && !webhookPosted && !previous.webhookInFlight && autorefRules.hasMatchWebhook()) {
+        previous.webhookInFlight = true;
+        const hook = await autorefRules.postMatchWebhook(body);
+        previous.webhookInFlight = false;
+        webhookPosted = Boolean(hook.posted);
+        previous.webhookPosted = webhookPosted;
+        previous.webhookConfigured = Boolean(hook.configured);
+        if (hook.error) {
+          webhookError = hook.error;
+          previous.webhookError = hook.error;
+        } else {
+          delete previous.webhookError;
+          webhookError = '';
+        }
+        saveStats();
+      }
       sendJson(res, 200, {
         ok: true,
         duplicate: true,
@@ -919,6 +940,9 @@ async function handleSiteApi(req, res, deps) {
         updated: previous.updated || 0,
         unmatched: previous.unmatched || [],
         updatedAt: statsUpdatedAt || null,
+        webhookConfigured: autorefRules.hasMatchWebhook(),
+        webhookPosted,
+        ...(webhookError ? { webhookError } : {}),
       }, req);
       return true;
     }
@@ -980,6 +1004,9 @@ async function handleSiteApi(req, res, deps) {
       updated: updatedIds.size,
       unmatched,
       at: new Date().toISOString(),
+      webhookConfigured: autorefRules.hasMatchWebhook(),
+      webhookPosted: false,
+      webhookInFlight: false,
     };
     processedMatches.set(matchId, summary);
     while (processedMatches.size > 200) {
@@ -987,6 +1014,17 @@ async function handleSiteApi(req, res, deps) {
       if (oldest === undefined) break;
       processedMatches.delete(oldest);
     }
+
+    if (body.complete !== false && summary.webhookConfigured) {
+      summary.webhookInFlight = true;
+      const hook = await autorefRules.postMatchWebhook(body);
+      summary.webhookInFlight = false;
+      summary.webhookPosted = Boolean(hook.posted);
+      if (hook.error) summary.webhookError = hook.error;
+    } else if (body.complete !== false) {
+      console.warn(`[webhook] Match report ${matchId} is complete, but no match webhook is configured.`);
+    }
+
     const saved = saveStats();
     console.log(`[stats] Match report ${matchId}: matched ${matched.length}/${entries.length}, updated ${updatedIds.size}, unmatched ${unmatched.length}.`);
     sendJson(res, 200, {
@@ -998,8 +1036,58 @@ async function handleSiteApi(req, res, deps) {
       unmatched,
       saved,
       updatedAt: statsUpdatedAt,
+      webhookConfigured: summary.webhookConfigured,
+      webhookPosted: Boolean(summary.webhookPosted),
+      ...(summary.webhookError ? { webhookError: summary.webhookError } : {}),
       ...(saved ? {} : { warning: 'Stats saved in memory only; set PLAYER_STATS_FILE to a persistent volume.' }),
     }, req);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/autoref/rules') {
+    if (!adminAuthorized(req)) {
+      sendJson(res, 401, { error: 'Auto Ref agent token required.' }, req);
+      return true;
+    }
+    try {
+      const document = await autorefRules.getRulesDocument({
+        team1: requestUrl.searchParams.get('team1') || '',
+        team2: requestUrl.searchParams.get('team2') || '',
+        caster: requestUrl.searchParams.get('caster') || '',
+      });
+      const bodyText = Buffer.from(document, 'utf8');
+      res.writeHead(200, {
+        'Content-Type': 'text/tab-separated-values; charset=utf-8',
+        'Content-Length': bodyText.length,
+        'Cache-Control': 'no-store',
+      });
+      res.end(bodyText);
+    } catch (err) {
+      sendJson(res, 500, { error: err && err.message ? err.message : 'Could not build roster rules.' }, req);
+    }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/autoref/room-switch') {
+    if (!adminAuthorized(req)) {
+      sendJson(res, 401, { error: 'Auto Ref agent token required.' }, req);
+      return true;
+    }
+    let body;
+    try { body = await readBody(req); }
+    catch (err) { sendJson(res, err.status || 400, { error: err.message }, req); return true; }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { error: 'Send a room switch object from AutoRef.' }, req);
+      return true;
+    }
+    try {
+      const result = await autorefRules.notifyRoomSwitch(body);
+      const status = result.ok ? 200 : (result.newCode ? 502 : 400);
+      sendJson(res, status, result, req);
+    } catch (err) {
+      console.error('[switch] Room switch notification failed:', err && err.message ? err.message : err);
+      sendJson(res, 500, { ok: false, error: err && err.message ? err.message : 'Could not notify players.' }, req);
+    }
     return true;
   }
 

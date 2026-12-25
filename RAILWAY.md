@@ -18,6 +18,23 @@ Set these Railway variables:
 - `DISCORD_REDIRECT_URI` — default website redirect (`https://mmmleague.org/`).
 - `ALLOWED_ORIGINS` — comma-separated site origins allowed to call the API directly, or `*` to allow any origin (`https://mmmleague.org,https://www.mmmleague.org,http://localhost:4173`, or `*`). Auth uses bearer tokens instead of cookies, so reflecting any origin is safe; the API reflects the caller's `Origin` for CORS.
 
+## Roster, bans and the match result webhook
+
+- `MATCH_WEBHOOK_URL` - optional Discord webhook URL for completed match results. Can also be set in Discord with `/autoref webhook url:<url>`.
+- `SCRIM_CHANNEL_ID` - optional channel ID for the new-room notice; defaults to the guild's `#scrims` channel.
+- `AUTOREF_BANS_FILE` / `AUTOREF_SETTINGS_FILE` - optional paths for `data/autoref-bans.json` and `data/autoref-settings.json`.
+
+Bans are managed with `/autoref ban`, `/autoref unban` and `/autoref bans`. The AutoRef plugin reads the two teams' Discord role rosters plus the ban list through the agent; a banned or off-roster player is warned, then AutoRef creates a new `MMM...` room code and the helper DMs the matched players (never the removed player) and posts the new code in the scrim channel. Match types are selected on `/autoref code` (`Seeding` default or `Bracket`) and completed matches post:
+
+```
+**Bracket Match**
+**Team 1 vs Team 2**
+5-0
+||FATE wins!||
+```
+
+On Railway's ephemeral filesystem, bans/settings set with Discord commands last until redeploy unless you attach a persistent volume and point `AUTOREF_BANS_FILE`/`AUTOREF_SETTINGS_FILE` at it (or use the env variables).
+
 ## Website API
 
 The same Railway service also serves the MMM League website API:
@@ -31,6 +48,9 @@ The same Railway service also serves the MMM League website API:
 - `POST /autoref/player-stats` — Auto Ref agent sync endpoint, authenticated with `Authorization: Bearer <AGENT_TOKEN>`
 - `POST /autoref/match-report` — verified AutoRef match report (posted by the local PC agent), authenticated with `Authorization: Bearer <AGENT_TOKEN>`
 
+- `GET /autoref/rules?team1=...&team2=...&caster=0|1` - roster + ban rules for the AutoRef plugin (agent auth)
+- `POST /autoref/room-switch` - new `MMM...` room notice: DMs matched players and posts to the scrim channel (agent auth)
+- `POST /autoref/match-report` - also posts the completed result to the configured match webhook
 League data comes from `data/league.json` (Season X, 28 teams, standings, bracket, champions, plus the retired team list used to derive retired captains' team history). The Discord bot reads the same file for `/autoref league` and the season rules line in `/autoref code`.
 
 ### Player stats sync

@@ -147,14 +147,14 @@ async function pollOnce() {
   applyRemoteCommand(remote, gameRunning);
 }
 
-function readRequestBody(req, limitBytes) {
+function readRequestBody(req, limitBytes, label = 'Request') {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > limitBytes) {
-        reject(Object.assign(new Error('Match report is too large.'), { status: 413 }));
+        reject(Object.assign(new Error(`${label} is too large.`), { status: 413 }));
         req.destroy();
         return;
       }
@@ -168,7 +168,7 @@ function readRequestBody(req, limitBytes) {
 async function forwardMatchReport(req, res) {
   let raw;
   try {
-    raw = await readRequestBody(req, 256 * 1024);
+    raw = await readRequestBody(req, 256 * 1024, 'Match report');
     JSON.parse(raw);
   } catch (err) {
     const status = err && err.status ? err.status : 400;
@@ -212,8 +212,110 @@ async function forwardMatchReport(req, res) {
   }
 }
 
+async function forwardRules(req, res, search) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(`${BOT_URL}/autoref/rules${search || ''}`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${AGENT_TOKEN}`,
+        'Cache-Control': 'no-store',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const text = await response.text();
+    if (!response.ok) {
+      console.warn(`[agent] Roster rules request failed: HTTP ${response.status}`);
+    }
+    res.writeHead(response.status, {
+      'Content-Type': response.headers.get('content-type') || 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(text);
+  } catch (err) {
+    clearTimeout(timer);
+    const message = err && err.name === 'AbortError' ? 'railway timed out' : (err && err.message) || String(err);
+    console.warn(`[agent] Roster rules request failed: ${message}`);
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: 'Could not reach the MMM cloud bot: ' + message }));
+  }
+}
+
+async function forwardRoomSwitch(req, res) {
+  let raw;
+  try {
+    raw = await readRequestBody(req, 64 * 1024, 'Room switch notice');
+    JSON.parse(raw);
+  } catch (err) {
+    const status = err && err.status ? err.status : 400;
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: status === 413 ? 'Room switch notice is too large.' : 'Room switch notice must be valid JSON.' }));
+    return;
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    const response = await fetch(`${BOT_URL}/autoref/room-switch`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${AGENT_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: raw,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const text = await response.text();
+    let summary = '';
+    try {
+      const data = JSON.parse(text);
+      if (data && data.ok) {
+        summary = ` newCode=${data.newCode || '?'} dmSent=${data.dmSent ?? '?'} dmFailed=${data.dmFailed ?? '?'}` +
+          ` dmSkipped=${data.dmSkipped ?? '?'} channelPosted=${data.channelPosted ? 'yes' : 'no'}`;
+      }
+    } catch { }
+    console.log(`[agent] Room switch notice forwarded: HTTP ${response.status}${summary}`);
+    res.writeHead(response.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(text);
+  } catch (err) {
+    clearTimeout(timer);
+    const message = err && err.name === 'AbortError' ? 'railway timed out' : (err && err.message) || String(err);
+    console.warn(`[agent] Room switch notice forward failed: ${message}`);
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: 'Could not reach the MMM cloud bot: ' + message }));
+  }
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
+
+  if (req.method === 'GET' && (url.pathname === '/autoref/rules' || url.pathname === '/rules')) {
+    forwardRules(req, res, url.search).catch((err) => {
+      console.error('[agent] Roster rules handler failed:', err);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Could not process roster rules request.' }));
+      } else {
+        res.end();
+      }
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && (url.pathname === '/autoref/room-switch' || url.pathname === '/room-switch')) {
+    forwardRoomSwitch(req, res).catch((err) => {
+      console.error('[agent] Room switch handler failed:', err);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Could not process room switch notice.' }));
+      } else {
+        res.end();
+      }
+    });
+    return;
+  }
 
   if (req.method === 'POST' && (url.pathname === '/autoref/match-report' || url.pathname === '/match-report')) {
     forwardMatchReport(req, res).catch((err) => {

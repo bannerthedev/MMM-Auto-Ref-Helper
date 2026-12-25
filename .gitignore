@@ -1,5 +1,7 @@
 .env
 node_modules/
+data/autoref-bans.json
+data/autoref-settings.json
 bot-stdout.log
 bot-stderr.log
 cloud-test-out.log

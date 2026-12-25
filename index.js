@@ -4,7 +4,8 @@
 // and launches Gorilla Tag when a JOIN command needs the game opened.
 //
 // Command format:
-//   <id>|JOIN:<CODE>:<TARGET_PLAYERS>:<TEAM1>:<TEAM2>   e.g. 1733350000000|JOIN:ABCD:8:RED:BLUE
+//   <id>|JOIN:<CODE>:<TARGET_PLAYERS>:<TEAM1>:<TEAM2>:<CASTER_1_OR_0>:<TYPE>
+//   e.g. 1733350000000|JOIN:ABCD:8:RED:BLUE:0:Seeding
 //   <id>|READY                 admin override: both teams ready
 //   <id>|DEEPCHECK:<PLAYER>    queue a post-match deepcheck
 //   <id>|DEEPCHECKDONE         deepcheck finished; Auto Ref stays in the room
@@ -16,6 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { nextCommand } = require('./command-state');
 const league = require('./league');
+const autorefRules = require('./autoref-rules');
 const { handleSiteApi } = require('./site-api');
 
 // Always read the .env next to this file, and let it OVERRIDE any DISCORD_TOKEN already set in Windows.
@@ -283,6 +285,16 @@ const autorefCommand = new SlashCommandBuilder()
           .setDescription('Team 2 name (players put it at the start of their in-game name)')
           .setRequired(true)
           .setMaxLength(MAX_NAME_LENGTH),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('type')
+          .setDescription('Match type for the result webhook')
+          .setRequired(false)
+          .addChoices(
+            { name: 'Seeding Match', value: 'Seeding' },
+            { name: 'Bracket Match', value: 'Bracket' },
+          ),
       ),
   )
   .addSubcommand((sub) =>
@@ -301,6 +313,59 @@ const autorefCommand = new SlashCommandBuilder()
   )
   .addSubcommand((sub) =>
     sub.setName('start').setDescription('Force-start the pre-match sequence now'),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('ban')
+      .setDescription('Ban a player from Auto Ref matches (banned players are removed from rooms)')
+      .addStringOption((opt) =>
+        opt
+          .setName('player')
+          .setDescription('Discord username, display name, nickname or user ID')
+          .setRequired(true)
+          .setMaxLength(100),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('reason')
+          .setDescription('Why the player is banned')
+          .setRequired(true)
+          .addChoices(...autorefRules.BAN_REASONS.map((reason) => ({ name: reason, value: reason }))),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('note')
+          .setDescription('Optional staff note')
+          .setRequired(false)
+          .setMaxLength(200),
+      ),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('unban')
+      .setDescription('Remove a player from the Auto Ref ban list')
+      .addStringOption((opt) =>
+        opt
+          .setName('player')
+          .setDescription('Discord username or user ID')
+          .setRequired(true)
+          .setMaxLength(100),
+      ),
+  )
+  .addSubcommand((sub) =>
+    sub.setName('bans').setDescription('Show the Auto Ref ban list'),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('webhook')
+      .setDescription('Set or show the match result webhook (Discord webhook URL)')
+      .addStringOption((opt) =>
+        opt
+          .setName('url')
+          .setDescription('Discord webhook URL; leave empty to show status, or "clear" to remove')
+          .setRequired(false)
+          .setMaxLength(300),
+      ),
   )
   .addSubcommand((sub) =>
     sub
@@ -379,6 +444,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         const caster = interaction.options.getString('caster', true);
         const team1 = cleanName(interaction.options.getString('team1', true));
         const team2 = cleanName(interaction.options.getString('team2', true));
+        const matchType = autorefRules.normalizeMatchType(interaction.options.getString('type') || 'Seeding');
 
         if (!/^[A-Z0-9]{1,12}$/.test(code)) {
           await replyError(interaction, 'Room codes can only contain letters and numbers (max 12).');
@@ -398,7 +464,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         }
 
         const target = targetPlayers(style, caster);
-        setCommand(`JOIN:${code}:${target}:${team1}:${team2}`);
+        setCommand(`JOIN:${code}:${target}:${team1}:${team2}:${caster === 'Yes' ? 1 : 0}:${matchType}`);
 
         const seasonInfo = league.seasonSummary();
         const seasonLine = seasonInfo
@@ -413,7 +479,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
         await interaction.reply(
           `🦍 **Auto Ref joining room \`${code}\`**\n` +
           `**${team1}** vs **${team2}** · ${style} · Caster: **${caster}**\n` +
-          `Match starts automatically at **${target} players** ` +
+          `**${matchType} Match** starts automatically at **${target} players** ` +
           `(${BASE_PLAYERS[style]} players${caster === 'Yes' ? ' + 1 caster' : ''} + 1 Auto Ref). First to ${seasonInfo ? seasonInfo.matchTarget : 5}.` +
           seasonLine + rosterNote + agentNote,
         );
@@ -449,6 +515,115 @@ client.on(Events.InteractionCreate, async (interaction) => {
         setCommand('DEEPCHECKDONE');
         await interaction.reply(`👋 Deepcheck done. The Auto Ref will stay in the room.${agentNote}`);
         return;
+
+      case 'ban': {
+        const query = interaction.options.getString('player', true).trim();
+        const reason = interaction.options.getString('reason', true);
+        const note = interaction.options.getString('note', false) || '';
+        const snapshot = await autorefRules.loadGuildSnapshot();
+        if (!snapshot.ok) {
+          await replyError(interaction, `Could not load Discord members: ${snapshot.error || 'unknown error'}`);
+          return;
+        }
+        const candidates = autorefRules.findMemberCandidates(query, snapshot.members);
+        const member = autorefRules.pickBestCandidate(candidates);
+        if (!member) {
+          if (!candidates.length) {
+            await replyError(interaction, `No Discord member found for **${query}**. Try their exact username or user ID.`);
+          } else {
+            const list = candidates.slice(0, 5)
+              .map((entry) => `- **${entry.member.username || entry.member.id}** (${entry.member.id})`)
+              .join('\n');
+            await replyError(interaction, `Multiple members match **${query}**. Use their user ID:\n${list}`);
+          }
+          return;
+        }
+        const result = autorefRules.addBan({ member, reason, note, bannedBy: interaction.user.tag });
+        const username = member.username || member.id;
+        await interaction.reply(
+          `Banned **${username}** (${member.id}) from Auto Ref matches.\n` +
+          `Reason: **${result.ban.reason}**${result.ban.note ? `\nNote: ${result.ban.note}` : ''}` +
+          (result.saved ? '' : '\nWarning: ban list could not be saved to disk; it is active until restart.'),
+        );
+        return;
+      }
+
+      case 'unban': {
+        const query = interaction.options.getString('player', true).trim();
+        const snapshot = await autorefRules.loadGuildSnapshot();
+        const candidates = autorefRules.findBanCandidates(query, autorefRules.listBans(), snapshot.members);
+        const picked = candidates.length && (candidates.length === 1 ||
+          (candidates[0].score >= 600 && candidates[0].score > candidates[1].score))
+          ? candidates[0].ban : null;
+        if (!picked) {
+          if (!candidates.length) {
+            await replyError(interaction, `No ban found for **${query}**.`);
+          } else {
+            const list = candidates.slice(0, 5)
+              .map((entry) => `- **${entry.ban.username || entry.ban.id}** (${entry.ban.id})`)
+              .join('\n');
+            await replyError(interaction, `Multiple bans match **${query}**. Use their user ID:\n${list}`);
+          }
+          return;
+        }
+        autorefRules.removeBan(picked.id);
+        await interaction.reply(`Unbanned **${picked.username || picked.id}** (${picked.id}) from Auto Ref matches.`);
+        return;
+      }
+
+      case 'bans': {
+        const list = autorefRules.listBans()
+          .slice()
+          .sort((a, b) => String(b.bannedAt || '').localeCompare(String(a.bannedAt || '')));
+        if (!list.length) {
+          await interaction.reply({ content: 'No players are on the Auto Ref ban list.', flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const lines = list.slice(0, 40).map((ban) => {
+          const who = ban.username || ban.globalName || ban.id;
+          const note = ban.note ? ` - ${ban.note}` : '';
+          return `- **${who}** (${ban.id}) - ${ban.reason || 'Other'}${note}`;
+        });
+        if (list.length > 40) lines.push(`...and ${list.length - 40} more`);
+        await interaction.reply({
+          content: `**Auto Ref ban list (${list.length})**\n${lines.join('\n')}`,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+
+      case 'webhook': {
+        const rawUrl = interaction.options.getString('url');
+        if (rawUrl === null || rawUrl === undefined) {
+          const info = autorefRules.describeWebhook();
+          const lines = [
+            `Match result webhook: **${info.configured ? 'configured' : 'not configured'}**` +
+              (info.configured ? ` (${info.source})` : ''),
+          ];
+          if (info.configured) lines.push(`Target: ${info.masked}${info.valid ? '' : ' (invalid URL)'}`);
+          else lines.push('Set it with `/autoref webhook url:<discord webhook URL>` or `MATCH_WEBHOOK_URL` on the host.');
+          await interaction.reply({ content: lines.join('\n'), flags: MessageFlags.Ephemeral });
+          return;
+        }
+        const value = rawUrl.trim();
+        if (/^(clear|off|none|reset)$/i.test(value)) {
+          autorefRules.clearWebhookUrl();
+          await interaction.reply({ content: 'Match result webhook cleared.', flags: MessageFlags.Ephemeral });
+          return;
+        }
+        if (!autorefRules.isValidWebhookUrl(value)) {
+          await replyError(interaction, 'That is not a valid Discord webhook URL. It should start with https://discord.com/api/webhooks/');
+          return;
+        }
+        const saved = autorefRules.setWebhookUrl(value);
+        const info = autorefRules.describeWebhook();
+        await interaction.reply({
+          content: `Match result webhook saved: ${info.masked}` +
+            (saved ? '' : '\nWarning: the setting could not be written to disk; it is active until restart.'),
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
 
       case 'start':
         setCommand('START');
