@@ -15,14 +15,14 @@ Set these Railway variables:
 - `AGENT_TOKEN` — a long random secret shared with the PC agent.
 - `DISCORD_CLIENT_ID` — OAuth2 client ID (`1578572263429505185` for MMM Auto Ref Helper).
 - `DISCORD_CLIENT_SECRET` — optional. Website sign-in uses OAuth2 PKCE, so no client secret is required; set it only if you want the older secret-based fallback.
-- `DISCORD_REDIRECT_URI` — default website redirect (`https://monkeleague.netlify.app/`).
-- `ALLOWED_ORIGINS` — comma-separated site origins allowed to call the API directly (`https://monkeleague.netlify.app,http://localhost:4173`).
+- `DISCORD_REDIRECT_URI` — default website redirect (`https://mmmleague.org/`).
+- `ALLOWED_ORIGINS` — comma-separated site origins allowed to call the API directly, or `*` to allow any origin (`https://mmmleague.org,https://www.mmmleague.org,http://localhost:4173`, or `*`). Auth uses bearer tokens instead of cookies, so reflecting any origin is safe; the API reflects the caller's `Origin` for CORS.
 
 ## Website API
 
 The same Railway service also serves the MMM League website API:
 
-- `GET /health` — bot + league health check
+- `GET /health` — bot + league health check (includes `discordOnline`, `botOnline`, and `discordTag`, e.g. `MMM Auto Ref Helper#9997`)
 - `GET /public/season`, `/public/teams`, `/public/standings`, `/public/bracket`, `/public/champions`, `/public/league`
 - `GET /public/player-stats` — verified player stats (no Discord IDs in the public feed)
 - `POST /auth/discord`, `POST /auth/verify`, `GET /player/me` — Discord sign-in with bot DM verification
