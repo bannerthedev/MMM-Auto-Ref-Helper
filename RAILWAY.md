@@ -29,6 +29,7 @@ The same Railway service also serves the MMM League website API:
 - `GET /privacy` — privacy policy
 - `GET /admin/player-stats`, `PUT /admin/player-stats`, `DELETE /admin/player-stats/:discordId` — staff stats sync, authenticated with `x-api-key` (or `Authorization: Bearer`) matching `BOT_API_KEY` or `AGENT_TOKEN`
 - `POST /autoref/player-stats` — Auto Ref agent sync endpoint, authenticated with `Authorization: Bearer <AGENT_TOKEN>`
+- `POST /autoref/match-report` — verified AutoRef match report (posted by the local PC agent), authenticated with `Authorization: Bearer <AGENT_TOKEN>`
 
 League data comes from `data/league.json` (Season X, 28 teams, standings, bracket, champions, plus the retired team list used to derive retired captains' team history). The Discord bot reads the same file for `/autoref league` and the season rules line in `/autoref code`.
 
@@ -36,7 +37,7 @@ League data comes from `data/league.json` (Season X, 28 teams, standings, bracke
 
 Player records live in `data/player-stats.json` (override with `PLAYER_STATS_FILE`). The seeded record for `banner1234` includes the retired **Freaks (FRKS)** team with **Captain** status.
 
-Supported record fields: `discordId`, `name`, `username`, `currentTeam`, `teamHistory` (strings or objects with `name`, `tag`, `role`, `captain`, `retired`), `season`, `rank`, `wins`, `losses`, `averageRunSeconds`, `totalTags`, `longestRunSeconds`, `timeCaps`, `seedingPosition`, `bracketPosition`.
+Supported record fields: `discordId`, `name`, `username`, `currentTeam`, `teamHistory` (strings or objects with `name`, `tag`, `role`, `captain`, `retired`), `season`, `rank`, `wins`, `losses`, `averageRunSeconds`, `runRounds`, `totalTags`, `longestRunSeconds`, `timeCaps`, `seedingPosition`, `bracketPosition`.
 
 Team names and tags in `teamHistory` are canonicalized against `data/league.json` (so `"FRKS"` resolves to **Freaks · FRKS · Retired**), and any retired team in `data/league.json` whose `captain` matches the player's username is attached automatically with **Captain · Retired** status.
 
@@ -58,6 +59,69 @@ Invoke-RestMethod -Method Put -Uri 'https://mmm-auto-ref-helper-production.up.ra
 ```
 
 On Railway's ephemeral filesystem, attach a persistent volume and set `PLAYER_STATS_FILE` to a file on that volume so live updates survive redeploys. `data/player-stats.json` in the repo is loaded as the baseline seed.
+
+### AutoRef match reports
+
+AutoRef tracks every player during a match and, when the match ends, writes a report to `%TEMP%\AutoRefReports` and POSTs it to the local agent at `http://127.0.0.1:38471/autoref/match-report` (setting `[Stats] UploadMatchReports = true`, default on). The agent forwards the same JSON to `${RAILWAY_URL}/autoref/match-report` with `Authorization: Bearer <AGENT_TOKEN>`. Pending reports stay queued on the PC and retry until the cloud returns HTTP 200.
+
+Report shape:
+
+```json
+{
+  "source": "AutoRef",
+  "pluginVersion": "3.10.0",
+  "matchId": "20261225T001500000Z-ABCD-a1b2c3",
+  "roomCode": "ABCD",
+  "team1": "Freaks",
+  "team2": "Other",
+  "winnerTeam": "Freaks",
+  "team1Score": 5,
+  "team2Score": 2,
+  "roundsPlayed": 7,
+  "timeCapSeconds": 240,
+  "complete": true,
+  "players": [
+    {
+      "gameName": "FRKS banner1234",
+      "team": "Freaks",
+      "tags": 3,
+      "longestRunSeconds": 142.5,
+      "runSeconds": 310,
+      "runRounds": 4,
+      "timeCaps": 1,
+      "roundsPlayed": 7,
+      "wins": 1,
+      "losses": 0
+    }
+  ],
+  "rounds": []
+}
+```
+
+Stat definitions:
+
+- **Total tags**: times the player tagged an opposing runner.
+- **Longest run**: longest survival time in a runner round (time until tagged, or round length when still untagged).
+- **Average run time**: `runSeconds / runRounds` across matches; the API keeps a weighted running total using `runRounds`.
+- **Time caps**: runner rounds survived to the 4:00 horn.
+- **SZN record**: match `wins` / `losses` for the player's team.
+
+The API resolves each `gameName` against Discord guild members (username, display name, server nick) and existing player records, stripping the team prefix/tag first (for example `FRKS banner1234` -> `banner1234`). Matches need a unique `matchId`; retried reports with the same id return `duplicate: true` without counting twice. Unmatched names are returned in `unmatched` for staff review. Matched players get their team history canonicalized against `data/league.json` (including retired teams/captains), and stats are persisted to the stats file.
+
+Response:
+
+```json
+{
+  "ok": true,
+  "matchId": "20261225T001500000Z-ABCD-a1b2c3",
+  "matchedCount": 8,
+  "updated": 8,
+  "matched": [{ "gameName": "FRKS banner1234", "discordId": "1101643714033623120", "name": "banner1234", "score": 112 }],
+  "unmatched": ["UNKNOWN player"],
+  "saved": true,
+  "updatedAt": "2026-12-25T00:15:00.000Z"
+}
+```
 
 Generate an agent token:
 

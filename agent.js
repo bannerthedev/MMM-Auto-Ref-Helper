@@ -147,8 +147,86 @@ async function pollOnce() {
   applyRemoteCommand(remote, gameRunning);
 }
 
+function readRequestBody(req, limitBytes) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limitBytes) {
+        reject(Object.assign(new Error('Match report is too large.'), { status: 413 }));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
+async function forwardMatchReport(req, res) {
+  let raw;
+  try {
+    raw = await readRequestBody(req, 256 * 1024);
+    JSON.parse(raw);
+  } catch (err) {
+    const status = err && err.status ? err.status : 400;
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ error: status === 413 ? 'Match report is too large.' : 'Match report must be valid JSON.' }));
+    return;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const response = await fetch(`${BOT_URL}/autoref/match-report`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${AGENT_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: raw,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const text = await response.text();
+    let summary = '';
+    try {
+      const data = JSON.parse(text);
+      if (data && data.ok) {
+        summary = ` matched=${data.matchedCount ?? '?'} updated=${data.updated ?? '?'}` +
+          (Array.isArray(data.unmatched) && data.unmatched.length ? ` unmatched=${data.unmatched.length}` : '') +
+          (data.duplicate ? ' duplicate' : '');
+      }
+    } catch { }
+    console.log(`[agent] Match report forwarded: HTTP ${response.status}${summary}`);
+    res.writeHead(response.status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(text);
+  } catch (err) {
+    clearTimeout(timer);
+    const message = err && err.name === 'AbortError' ? 'railway timed out' : (err && err.message) || String(err);
+    console.warn(`[agent] Match report forward failed: ${message}`);
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: 'Could not reach the MMM cloud bot: ' + message }));
+  }
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
+
+  if (req.method === 'POST' && (url.pathname === '/autoref/match-report' || url.pathname === '/match-report')) {
+    forwardMatchReport(req, res).catch((err) => {
+      console.error('[agent] Match report handler failed:', err);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Could not process match report.' }));
+      } else {
+        res.end();
+      }
+    });
+    return;
+  }
 
   if (req.method === 'GET' && url.pathname === '/command') {
     lastPluginPollAt = Date.now();

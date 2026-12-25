@@ -17,7 +17,7 @@ const DISCORD_CLIENT_ID = (process.env.DISCORD_CLIENT_ID || '1578572263429505185
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const CODE_TTL_MS = 5 * 60 * 1000;
 const CODE_LENGTH = 10;
-const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BODY_BYTES = 256 * 1024;
 const STATS_FILE = (process.env.PLAYER_STATS_FILE || path.join(__dirname, 'data', 'player-stats.json')).trim();
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || [
   'https://monkeleague.netlify.app',
@@ -31,8 +31,11 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || [
 const pendingCodes = new Map(); // userId -> { code, expiresAt }
 const sessions = new Map();      // token  -> { userId, expiresAt }
 const players = new Map();       // userId -> aggregate record
+const processedMatches = new Map(); // matchId -> summary (prevents double-counted retries)
 let statsUpdatedAt = '';
 let statsFileReady = false;
+let guildMemberCache = { at: 0, list: [] };
+const GUILD_MEMBER_CACHE_MS = 5 * 60 * 1000;
 
 function numOrNull(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -84,7 +87,13 @@ function findLeagueTeam(team) {
     };
   }
   const activeMatch = active.find(matches);
-  if (activeMatch) return { name: String(activeMatch.name || team.name), retired: false };
+  if (activeMatch) {
+    return {
+      name: String(activeMatch.name || team.name),
+      tag: String(activeMatch.tag || activeMatch.abbr || team.tag || ''),
+      retired: false,
+    };
+  }
   return null;
 }
 
@@ -135,6 +144,7 @@ function blankPlayer(id) {
     wins: null,
     losses: null,
     averageRunSeconds: null,
+    runRounds: null,
     totalTags: null,
     longestRunSeconds: null,
     timeCaps: null,
@@ -171,6 +181,7 @@ function applyRecord(target, raw, id) {
   if (raw.totalTags !== undefined || raw.tags !== undefined) {
     record.totalTags = numOrNull(raw.totalTags !== undefined ? raw.totalTags : raw.tags);
   }
+  if (raw.runRounds !== undefined) record.runRounds = numOrNull(raw.runRounds);
   if (raw.longestRunSeconds !== undefined || raw.longestRun !== undefined) {
     record.longestRunSeconds = numOrNull(raw.longestRunSeconds !== undefined ? raw.longestRunSeconds : raw.longestRun);
   }
@@ -250,6 +261,13 @@ function loadStats() {
       const record = applyRecord(blankPlayer(id), item, id);
       players.set(String(id), record);
     }
+    if (raw && Array.isArray(raw.matches)) {
+      for (const entry of raw.matches) {
+        if (!entry) continue;
+        if (typeof entry === 'string') processedMatches.set(entry, { matchId: entry });
+        else if (entry.matchId) processedMatches.set(String(entry.matchId), entry);
+      }
+    }
     if (raw && raw.updatedAt) statsUpdatedAt = String(raw.updatedAt);
   } catch (err) {
     console.warn('[stats] Could not read player stats file:', err.message);
@@ -263,6 +281,7 @@ function saveStats() {
     const payload = {
       updatedAt: statsUpdatedAt,
       players: Array.from(players.values()).map((record) => ({ ...record })),
+      matches: Array.from(processedMatches.values()).slice(-200),
     };
     const tmp = `${STATS_FILE}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n');
@@ -465,6 +484,240 @@ function upsertRecord(raw, fallbackId) {
   return record;
 }
 
+// ---------------------------------------------------------------- AutoRef match reports
+
+function normalizeKey(value) {
+  return String(value || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function nonNegativeNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+function playerNameKeys(player) {
+  const gameName = String(player.gameName || player.name || '').trim();
+  const team = String(player.team || player.currentTeam || '').trim();
+  const keys = new Set();
+  const full = normalizeKey(gameName);
+  if (full) keys.add(full);
+
+  const teamNames = new Set();
+  if (team) teamNames.add(team);
+  const known = findLeagueTeam({ name: team, tag: '' });
+  if (known) {
+    if (known.name) teamNames.add(known.name);
+    if (known.tag) teamNames.add(known.tag);
+  }
+
+  for (const teamName of teamNames) {
+    const teamKey = normalizeKey(teamName);
+    if (!teamKey) continue;
+    if (full.startsWith(teamKey) && full.length > teamKey.length) keys.add(full.slice(teamKey.length));
+    if (full.endsWith(teamKey) && full.length > teamKey.length) keys.add(full.slice(0, full.length - teamKey.length));
+    const teamTokens = String(teamName).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(normalizeKey);
+    const tokens = gameName.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    const stripped = normalizeKey(tokens.filter((token) => !teamTokens.includes(normalizeKey(token))).join(''));
+    if (stripped && stripped !== full) keys.add(stripped);
+  }
+  return Array.from(keys).filter((key) => key.length > 0);
+}
+
+async function loadGuildMembers() {
+  const now = Date.now();
+  if (now - guildMemberCache.at < GUILD_MEMBER_CACHE_MS) return guildMemberCache.list;
+  const token = String(process.env.DISCORD_TOKEN || '').trim().replace(/^Bot\s+/i, '');
+  const guildId = String(process.env.GUILD_ID || '').trim();
+  if (!token || !guildId) {
+    guildMemberCache = { at: now, list: [] };
+    return [];
+  }
+  try {
+    const members = [];
+    let after = '';
+    for (let page = 0; page < 10; page += 1) {
+      const apiPath = `/guilds/${guildId}/members?limit=1000${after ? `&after=${encodeURIComponent(after)}` : ''}`;
+      const batch = await discordFetch(apiPath, { headers: { Authorization: `Bot ${token}` } });
+      if (!Array.isArray(batch) || !batch.length) break;
+      for (const member of batch) {
+        const user = member && member.user;
+        const id = String((user && user.id) || '');
+        if (!/^\d{5,25}$/.test(id)) continue;
+        members.push({
+          id,
+          username: String(user.username || ''),
+          globalName: String(user.global_name || user.globalName || ''),
+          avatar: String(user.avatar || ''),
+          nick: String(member.nick || ''),
+        });
+      }
+      if (batch.length < 1000) break;
+      const lastId = batch[batch.length - 1] && batch[batch.length - 1].user && batch[batch.length - 1].user.id;
+      if (!lastId || String(lastId) === after) break;
+      after = String(lastId);
+    }
+    guildMemberCache = { at: Date.now(), list: members };
+    return members;
+  } catch (err) {
+    console.warn('[stats] Could not fetch Discord guild members:', err.message);
+    guildMemberCache = { at: Date.now(), list: [] };
+    return [];
+  }
+}
+
+function recordHasTeam(id, team) {
+  const record = players.get(String(id));
+  if (!record) return false;
+  const teamKey = normalizeKey(team);
+  if (!teamKey) return false;
+  const keys = new Set([teamKey]);
+  const known = findLeagueTeam({ name: team, tag: '' });
+  if (known) {
+    if (known.name) keys.add(normalizeKey(known.name));
+    if (known.tag) keys.add(normalizeKey(known.tag));
+  }
+  if (record.team && keys.has(normalizeKey(record.team))) return true;
+  return (record.teamHistory || []).some((entry) => (
+    keys.has(normalizeKey(entry.name)) || (entry.tag && keys.has(normalizeKey(entry.tag)))
+  ));
+}
+
+function buildMatchCandidates(guildMembers) {
+  const map = new Map();
+  for (const member of guildMembers) {
+    if (!member || !/^\d{5,25}$/.test(String(member.id || ''))) continue;
+    const id = String(member.id);
+    if (!map.has(id)) map.set(id, { id, aliases: [], username: '', globalName: '', avatar: '' });
+    const candidate = map.get(id);
+    candidate.aliases.push(member.username, member.globalName, member.nick);
+    if (!candidate.username && member.username) candidate.username = member.username;
+    if (!candidate.globalName && member.globalName) candidate.globalName = member.globalName;
+    if (!candidate.avatar && member.avatar) candidate.avatar = member.avatar;
+  }
+  for (const record of players.values()) {
+    if (!/^\d{5,25}$/.test(String(record.id || ''))) continue;
+    const id = String(record.id);
+    if (!map.has(id)) map.set(id, { id, aliases: [], username: '', globalName: '', avatar: '' });
+    const candidate = map.get(id);
+    candidate.aliases.push(record.username, record.name);
+    if (!candidate.username && record.username) candidate.username = record.username;
+    if (!candidate.globalName && record.name) candidate.globalName = record.name;
+    if (!candidate.avatar && record.avatar) candidate.avatar = record.avatar;
+  }
+  return Array.from(map.values()).map((candidate) => ({
+    ...candidate,
+    keys: Array.from(new Set(candidate.aliases.map(normalizeKey).filter(Boolean))),
+  }));
+}
+
+function resolveMatchPlayer(player, candidates) {
+  if (player && /^\d{5,25}$/.test(String(player.discordId || ''))) {
+    return { discordId: String(player.discordId), candidate: null, score: 1000 };
+  }
+  const wantedKeys = playerNameKeys(player || {});
+  if (!wantedKeys.length) return null;
+  const team = String((player && player.team) || '');
+  const wantedSet = new Set(wantedKeys);
+
+  const scored = [];
+  for (const candidate of candidates) {
+    let score = 0;
+    for (const key of wantedKeys) {
+      for (const alias of candidate.keys) {
+        if (key === alias) {
+          score = Math.max(score, 100 + Math.min(key.length, 25));
+        } else if (key.length >= 4 && alias.length >= 4 && (alias.endsWith(key) || key.endsWith(alias))) {
+          score = Math.max(score, 70 + Math.min(key.length, alias.length));
+        }
+      }
+    }
+    if (score > 0) scored.push({ candidate, score, teamMatch: recordHasTeam(candidate.id, team) });
+  }
+  if (!scored.length) return null;
+
+  const bestScore = Math.max(...scored.map((entry) => entry.score));
+  let top = scored.filter((entry) => entry.score === bestScore);
+  const teamPreferred = top.filter((entry) => entry.teamMatch);
+  if (teamPreferred.length) top = teamPreferred;
+  if (top.length !== 1) return null;
+  return { discordId: top[0].candidate.id, candidate: top[0].candidate, score: bestScore, teamMatch: top[0].teamMatch };
+}
+
+function ensureMatchTeam(record, team) {
+  const rawTeam = String(team || '').trim();
+  if (!rawTeam) return;
+  const known = findLeagueTeam({ name: rawTeam, tag: '' });
+  const teamName = known ? known.name : rawTeam;
+  record.team = teamName;
+  const history = Array.isArray(record.teamHistory) ? record.teamHistory : [];
+  const key = normalizeKey(teamName);
+  const existing = history.find((entry) => normalizeKey(entry.name) === key);
+  if (existing) {
+    if (known && known.tag && !existing.tag) existing.tag = known.tag;
+  } else {
+    history.push({
+      name: teamName,
+      tag: known && known.tag ? known.tag : '',
+      role: '',
+      captain: false,
+      retired: Boolean(known && known.retired),
+    });
+  }
+  record.teamHistory = history;
+}
+
+function applyMatchPlayer(record, entry, report) {
+  if (!record.season) {
+    const leagueData = league.load();
+    if (leagueData && leagueData.season) record.season = leagueData.season;
+  }
+  ensureMatchTeam(record, entry.team || '');
+
+  const tags = nonNegativeNumber(entry.tags != null ? entry.tags : entry.totalTags);
+  record.totalTags = (record.totalTags == null ? 0 : nonNegativeNumber(record.totalTags)) + tags;
+
+  const longest = nonNegativeNumber(entry.longestRunSeconds);
+  const runRounds = nonNegativeNumber(entry.runRounds);
+  if (longest > 0 || runRounds > 0) {
+    record.longestRunSeconds = record.longestRunSeconds == null
+      ? longest
+      : Math.max(nonNegativeNumber(record.longestRunSeconds), longest);
+  }
+
+  if (runRounds > 0) {
+    const previousRounds = record.runRounds != null && nonNegativeNumber(record.runRounds) > 0
+      ? nonNegativeNumber(record.runRounds)
+      : (record.averageRunSeconds != null ? 1 : 0);
+    const previousAverage = record.averageRunSeconds != null ? nonNegativeNumber(record.averageRunSeconds) : 0;
+    const totalRounds = previousRounds + runRounds;
+    const totalSeconds = previousAverage * previousRounds + nonNegativeNumber(entry.runSeconds);
+    record.averageRunSeconds = totalRounds > 0 ? Math.round((totalSeconds / totalRounds) * 10) / 10 : null;
+    record.runRounds = totalRounds;
+  }
+
+  record.timeCaps = (record.timeCaps == null ? 0 : nonNegativeNumber(record.timeCaps)) +
+    nonNegativeNumber(entry.timeCaps);
+
+  let winAdd = numOrNull(entry.wins);
+  let lossAdd = numOrNull(entry.losses);
+  if (winAdd == null && lossAdd == null) {
+    const winnerKey = normalizeKey(report.winnerTeam || '');
+    const teamKey = normalizeKey(entry.team || '');
+    const team1Key = normalizeKey(report.team1 || '');
+    const team2Key = normalizeKey(report.team2 || '');
+    if (teamKey && teamKey === winnerKey) { winAdd = 1; lossAdd = 0; }
+    else if (teamKey && (teamKey === team1Key || teamKey === team2Key)) { winAdd = 0; lossAdd = 1; }
+    else { winAdd = 0; lossAdd = 0; }
+  }
+  record.wins = (record.wins == null ? 0 : nonNegativeNumber(record.wins)) + nonNegativeNumber(winAdd);
+  record.losses = (record.losses == null ? 0 : nonNegativeNumber(record.losses)) + nonNegativeNumber(lossAdd);
+  record.updatedAt = new Date().toISOString();
+  return record;
+}
+
 async function sendVerificationDm(client, discordId, code) {
   if (!client || !client.isReady || !client.isReady()) return { sent: false, reason: 'bot_offline' };
   try {
@@ -492,6 +745,7 @@ async function handleSiteApi(req, res, deps) {
     || pathname.startsWith('/public/')
     || pathname.startsWith('/admin/player-stats')
     || pathname === '/autoref/player-stats'
+    || pathname === '/autoref/match-report'
   )) {
     res.writeHead(204, corsHeaders(req));
     res.end();
@@ -659,6 +913,117 @@ async function handleSiteApi(req, res, deps) {
     }
     const saved = saveStats();
     sendJson(res, 200, { ok: true, saved, updatedAt: statsUpdatedAt, players: updated }, req);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/autoref/match-report') {
+    if (!adminAuthorized(req)) {
+      sendJson(res, 401, { error: 'Auto Ref agent token required.' }, req);
+      return true;
+    }
+    let body;
+    try { body = await readBody(req); }
+    catch (err) { sendJson(res, err.status || 400, { error: err.message }, req); return true; }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      sendJson(res, 400, { error: 'Send a match report object from AutoRef.' }, req);
+      return true;
+    }
+    const matchId = String(body.matchId || '').trim();
+    if (!matchId) {
+      sendJson(res, 400, { error: 'Match report needs a matchId.' }, req);
+      return true;
+    }
+    if (processedMatches.has(matchId)) {
+      const previous = processedMatches.get(matchId) || {};
+      sendJson(res, 200, {
+        ok: true,
+        duplicate: true,
+        matchId,
+        matchedCount: previous.matchedCount || 0,
+        updated: previous.updated || 0,
+        unmatched: previous.unmatched || [],
+        updatedAt: statsUpdatedAt || null,
+      }, req);
+      return true;
+    }
+    const entries = Array.isArray(body.players) ? body.players.filter((p) => p && typeof p === 'object') : [];
+    if (!entries.length) {
+      sendJson(res, 400, { error: 'Match report contains no players.' }, req);
+      return true;
+    }
+
+    const guildMembers = await loadGuildMembers();
+    const candidates = buildMatchCandidates(guildMembers);
+    const matched = [];
+    const unmatched = [];
+    const updatedIds = new Set();
+    const seenReportNames = new Set();
+
+    for (const entry of entries) {
+      const gameName = String(entry.gameName || entry.name || '').trim();
+      if (!gameName) continue;
+      const reportKey = normalizeKey(gameName);
+      if (reportKey && seenReportNames.has(reportKey)) continue;
+      if (reportKey) seenReportNames.add(reportKey);
+
+      const resolution = resolveMatchPlayer(entry, candidates);
+      if (!resolution) {
+        unmatched.push(gameName);
+        continue;
+      }
+      const id = String(resolution.discordId);
+      const record = players.get(id) || blankPlayer(id);
+      if (resolution.candidate) {
+        const c = resolution.candidate;
+        if (!record.username && c.username) record.username = c.username;
+        if ((!record.name || record.name === 'MMM player') && (c.globalName || c.username)) {
+          record.name = c.globalName || c.username;
+        }
+        if (!record.avatar && c.avatar) {
+          const ext = c.avatar.startsWith('a_') ? 'gif' : 'png';
+          record.avatar = `https://cdn.discordapp.com/avatars/${id}/${c.avatar}.${ext}?size=256`;
+        }
+      }
+      applyMatchPlayer(record, { ...entry, gameName }, body);
+      mergeLeagueHistory(record);
+      if (!record.name || record.name === 'MMM player') record.name = gameName;
+      record.updatedAt = new Date().toISOString();
+      players.set(id, record);
+      updatedIds.add(id);
+      matched.push({
+        gameName,
+        discordId: id,
+        name: record.name || record.username || gameName,
+        score: resolution.score,
+      });
+    }
+
+    const summary = {
+      matchId,
+      matchedCount: matched.length,
+      updated: updatedIds.size,
+      unmatched,
+      at: new Date().toISOString(),
+    };
+    processedMatches.set(matchId, summary);
+    while (processedMatches.size > 200) {
+      const oldest = processedMatches.keys().next().value;
+      if (oldest === undefined) break;
+      processedMatches.delete(oldest);
+    }
+    const saved = saveStats();
+    console.log(`[stats] Match report ${matchId}: matched ${matched.length}/${entries.length}, updated ${updatedIds.size}, unmatched ${unmatched.length}.`);
+    sendJson(res, 200, {
+      ok: true,
+      matchId,
+      matchedCount: matched.length,
+      updated: updatedIds.size,
+      matched,
+      unmatched,
+      saved,
+      updatedAt: statsUpdatedAt,
+      ...(saved ? {} : { warning: 'Stats saved in memory only; set PLAYER_STATS_FILE to a persistent volume.' }),
+    }, req);
     return true;
   }
 
