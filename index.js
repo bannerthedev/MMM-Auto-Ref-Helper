@@ -7,7 +7,7 @@
 //   <id>|JOIN:<CODE>:<TARGET_PLAYERS>:<TEAM1>:<TEAM2>   e.g. 1733350000000|JOIN:ABCD:8:RED:BLUE
 //   <id>|READY                 admin override: both teams ready
 //   <id>|DEEPCHECK:<PLAYER>    queue a post-match deepcheck
-//   <id>|DEEPCHECKDONE         deepcheck finished; Auto Ref leaves the room
+//   <id>|DEEPCHECKDONE         deepcheck finished; Auto Ref stays in the room
 //   <id>|START                 force-start the pre-match sequence
 //   <id>|NONE                  initial value; the mod ignores it
 
@@ -297,7 +297,7 @@ const autorefCommand = new SlashCommandBuilder()
       ),
   )
   .addSubcommand((sub) =>
-    sub.setName('deepcheckdone').setDescription('Deepcheck finished: the Auto Ref leaves the room'),
+    sub.setName('deepcheckdone').setDescription('Deepcheck finished: the Auto Ref stays in the room'),
   )
   .addSubcommand((sub) =>
     sub.setName('start').setDescription('Force-start the pre-match sequence now'),
@@ -447,7 +447,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       case 'deepcheckdone':
         setCommand('DEEPCHECKDONE');
-        await interaction.reply(`👋 Deepcheck done. The Auto Ref will leave the room.${agentNote}`);
+        await interaction.reply(`👋 Deepcheck done. The Auto Ref will stay in the room.${agentNote}`);
         return;
 
       case 'start':
