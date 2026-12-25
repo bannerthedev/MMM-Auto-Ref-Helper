@@ -461,12 +461,14 @@ function privatePlayer(record) {
 
 function hasPublishedData(record) {
   if (!record) return false;
-  if (record.team || (Array.isArray(record.teamHistory) && record.teamHistory.length)) return true;
+  // Only publish players with recorded league stats/standings. A profile that
+  // merely linked Discord or inherited a retired team history has no verified
+  // match data yet and stays out of the public directory until stats arrive.
   return [
     record.wins, record.losses, record.totalTags, record.longestRunSeconds,
     record.averageRunSeconds, record.timeCaps, record.rank, record.seedingPosition,
     record.bracketPosition,
-  ].some((value) => value !== null && value !== undefined);
+  ].some((value) => value !== null && value !== undefined && value !== '');
 }
 
 function upsertRecord(raw, fallbackId) {

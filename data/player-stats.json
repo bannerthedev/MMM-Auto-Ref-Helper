@@ -1,33 +1,5 @@
 {
-  "updatedAt": "2026-12-24T20:30:00.000Z",
-  "players": [
-    {
-      "id": "1101643714033623120",
-      "name": "banner1234",
-      "username": "banner1234",
-      "avatar": "",
-      "banner": "",
-      "team": "",
-      "teamHistory": [
-        {
-          "name": "Freaks",
-          "tag": "FRKS",
-          "role": "Captain",
-          "captain": true,
-          "retired": true
-        }
-      ],
-      "season": "Season X",
-      "rank": null,
-      "wins": null,
-      "losses": null,
-      "averageRunSeconds": null,
-      "totalTags": null,
-      "longestRunSeconds": null,
-      "timeCaps": null,
-      "seedingPosition": null,
-      "bracketPosition": null,
-      "updatedAt": "2026-12-24T20:30:00.000Z"
-    }
-  ]
+  "updatedAt": "2026-12-25T03:20:00.000Z",
+  "players": [],
+  "matches": []
 }

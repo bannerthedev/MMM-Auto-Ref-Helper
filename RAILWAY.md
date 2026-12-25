@@ -35,7 +35,7 @@ League data comes from `data/league.json` (Season X, 28 teams, standings, bracke
 
 ### Player stats sync
 
-Player records live in `data/player-stats.json` (override with `PLAYER_STATS_FILE`). The seeded record for `banner1234` includes the retired **Freaks (FRKS)** team with **Captain** status.
+Player records live in `data/player-stats.json` (override with `PLAYER_STATS_FILE`). The repo ships with an empty `players` list; verified players are added by AutoRef match reports or staff sync. The public directory only publishes records with recorded stats/standings, so a profile that only has linked Discord or retired team history (e.g. a retired captain) stays hidden until real match data exists. The example below uses `banner1234`, which inherits the retired **Freaks (FRKS)** team with **Captain** status.
 
 Supported record fields: `discordId`, `name`, `username`, `currentTeam`, `teamHistory` (strings or objects with `name`, `tag`, `role`, `captain`, `retired`), `season`, `rank`, `wins`, `losses`, `averageRunSeconds`, `runRounds`, `totalTags`, `longestRunSeconds`, `timeCaps`, `seedingPosition`, `bracketPosition`.
 
