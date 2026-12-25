@@ -262,6 +262,7 @@ async function handleSiteApi(req, res, deps) {
     }
     upsertPlayer(user);
     const verifyCode = issueCode();
+    console.log('[auth] issued verification code for', String(user.id));
     pendingCodes.set(String(user.id), { code: verifyCode, expiresAt: Date.now() + CODE_TTL_MS });
     const delivery = await sendVerificationDm(client, user.id, verifyCode);
     if (!delivery.sent) {
