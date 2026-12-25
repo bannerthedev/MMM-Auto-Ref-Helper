@@ -1,0 +1,10 @@
+.env
+node_modules/
+bot-stdout.log
+bot-stderr.log
+cloud-test-out.log
+cloud-test-err.log
+agent-test-out.log
+agent-test-err.log
+agent-mock-out.log
+agent-mock-err.log

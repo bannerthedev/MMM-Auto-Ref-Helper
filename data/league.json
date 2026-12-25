@@ -1,0 +1,948 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-25T01:18:34.408Z",
+  "season": "Season X",
+  "seasonNumber": 10,
+  "seasonRoman": "X",
+  "matchTarget": 5,
+  "timeCapSeconds": 240,
+  "timeCap": "4:00",
+  "format": "Team-wide Tag",
+  "teamCount": 28,
+  "retiredTeamCount": 62,
+  "teams": [
+    {
+      "name": "Pure",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 2,
+      "status": "even",
+      "seed": 0,
+      "monogram": "PU"
+    },
+    {
+      "name": "FATE",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 9,
+      "status": "winning",
+      "seed": 1,
+      "monogram": "FA"
+    },
+    {
+      "name": "Varsity",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 2,
+      "monogram": "VA"
+    },
+    {
+      "name": "ACID",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 3,
+      "monogram": "AC"
+    },
+    {
+      "name": "Suppression",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 5,
+      "status": "winning",
+      "seed": 4,
+      "monogram": "SU"
+    },
+    {
+      "name": "Get Hawked",
+      "record": "1-0",
+      "wins": 1,
+      "losses": 0,
+      "played": 1,
+      "winPct": 1,
+      "diff": 2,
+      "status": "winning",
+      "seed": 5,
+      "monogram": "GH"
+    },
+    {
+      "name": "Party Hat Pirates",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 5,
+      "status": "winning",
+      "seed": 6,
+      "monogram": "PHP"
+    },
+    {
+      "name": "Cursed Kats",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 0,
+      "status": "winning",
+      "seed": 7,
+      "monogram": "CK"
+    },
+    {
+      "name": "Sleepy",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 4,
+      "status": "winning",
+      "seed": 8,
+      "monogram": "SL"
+    },
+    {
+      "name": "Sexy Gorillas",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 0,
+      "status": "even",
+      "seed": 9,
+      "monogram": "SG"
+    },
+    {
+      "name": "Gelato",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 6,
+      "status": "winning",
+      "seed": 10,
+      "monogram": "GE"
+    },
+    {
+      "name": "FEAR",
+      "record": "1-0",
+      "wins": 1,
+      "losses": 0,
+      "played": 1,
+      "winPct": 1,
+      "diff": 4,
+      "status": "winning",
+      "seed": 11,
+      "monogram": "FE"
+    },
+    {
+      "name": "Speedy Monkey Jay",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 0,
+      "status": "even",
+      "seed": 12,
+      "monogram": "SMJ"
+    },
+    {
+      "name": "Ruthless",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": -5,
+      "status": "losing",
+      "seed": 13,
+      "monogram": "RU"
+    },
+    {
+      "name": "Dare Devil",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": -4,
+      "status": "losing",
+      "seed": 14,
+      "monogram": "DD"
+    },
+    {
+      "name": "EVNY",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 9,
+      "status": "winning",
+      "seed": 15,
+      "monogram": "EV"
+    },
+    {
+      "name": "HOP",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 3,
+      "status": "even",
+      "seed": 16,
+      "monogram": "HO"
+    },
+    {
+      "name": "Killer Dolphin",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": -5,
+      "status": "even",
+      "seed": 17,
+      "monogram": "KD"
+    },
+    {
+      "name": "Yacer Yacer Yacer",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": -9,
+      "status": "losing",
+      "seed": 18,
+      "monogram": "YYY"
+    },
+    {
+      "name": "Competitive Intelligence Agency",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": -5,
+      "status": "losing",
+      "seed": 19,
+      "monogram": "CIA"
+    },
+    {
+      "name": "Faithful Monkeys",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": -4,
+      "status": "winning",
+      "seed": 20,
+      "monogram": "FM"
+    },
+    {
+      "name": "Electronic Tree Troopers",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 1,
+      "status": "even",
+      "seed": 21,
+      "monogram": "ETT"
+    },
+    {
+      "name": "Angry Monkeys",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": -4,
+      "status": "even",
+      "seed": 22,
+      "monogram": "AM"
+    },
+    {
+      "name": "The European Monkeys",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 23,
+      "monogram": "TEM"
+    },
+    {
+      "name": "Energy",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 24,
+      "monogram": "EN"
+    },
+    {
+      "name": "Zodiac",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": -3,
+      "status": "even",
+      "seed": 25,
+      "monogram": "ZO"
+    },
+    {
+      "name": "Overly Competitive Monkeys",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 26,
+      "monogram": "OCM"
+    },
+    {
+      "name": "Zero Tolerance",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": -3,
+      "status": "losing",
+      "seed": 27,
+      "monogram": "ZT"
+    }
+  ],
+  "standings": [
+    {
+      "rank": 1,
+      "name": "EVNY",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 9,
+      "status": "winning",
+      "seed": 15
+    },
+    {
+      "rank": 2,
+      "name": "FATE",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 9,
+      "status": "winning",
+      "seed": 1
+    },
+    {
+      "rank": 3,
+      "name": "Gelato",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 6,
+      "status": "winning",
+      "seed": 10
+    },
+    {
+      "rank": 4,
+      "name": "Party Hat Pirates",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 5,
+      "status": "winning",
+      "seed": 6
+    },
+    {
+      "rank": 5,
+      "name": "Suppression",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 5,
+      "status": "winning",
+      "seed": 4
+    },
+    {
+      "rank": 6,
+      "name": "FEAR",
+      "record": "1-0",
+      "wins": 1,
+      "losses": 0,
+      "played": 1,
+      "winPct": 1,
+      "diff": 4,
+      "status": "winning",
+      "seed": 11
+    },
+    {
+      "rank": 7,
+      "name": "Sleepy",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 4,
+      "status": "winning",
+      "seed": 8
+    },
+    {
+      "rank": 8,
+      "name": "HOP",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 3,
+      "status": "even",
+      "seed": 16
+    },
+    {
+      "rank": 9,
+      "name": "Get Hawked",
+      "record": "1-0",
+      "wins": 1,
+      "losses": 0,
+      "played": 1,
+      "winPct": 1,
+      "diff": 2,
+      "status": "winning",
+      "seed": 5
+    },
+    {
+      "rank": 10,
+      "name": "Pure",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 2,
+      "status": "even",
+      "seed": 0
+    },
+    {
+      "rank": 11,
+      "name": "Electronic Tree Troopers",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 1,
+      "status": "even",
+      "seed": 21
+    },
+    {
+      "rank": 12,
+      "name": "Cursed Kats",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": 0,
+      "status": "winning",
+      "seed": 7
+    },
+    {
+      "rank": 13,
+      "name": "Sexy Gorillas",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 0,
+      "status": "even",
+      "seed": 9
+    },
+    {
+      "rank": 14,
+      "name": "Speedy Monkey Jay",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": 0,
+      "status": "even",
+      "seed": 12
+    },
+    {
+      "rank": 15,
+      "name": "ACID",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 3
+    },
+    {
+      "rank": 16,
+      "name": "Energy",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 24
+    },
+    {
+      "rank": 17,
+      "name": "Overly Competitive Monkeys",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 26
+    },
+    {
+      "rank": 18,
+      "name": "The European Monkeys",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 23
+    },
+    {
+      "rank": 19,
+      "name": "Varsity",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": 0,
+      "status": "losing",
+      "seed": 2
+    },
+    {
+      "rank": 20,
+      "name": "Zodiac",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": -3,
+      "status": "even",
+      "seed": 25
+    },
+    {
+      "rank": 21,
+      "name": "Zero Tolerance",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": -3,
+      "status": "losing",
+      "seed": 27
+    },
+    {
+      "rank": 22,
+      "name": "Faithful Monkeys",
+      "record": "2-0",
+      "wins": 2,
+      "losses": 0,
+      "played": 2,
+      "winPct": 1,
+      "diff": -4,
+      "status": "winning",
+      "seed": 20
+    },
+    {
+      "rank": 23,
+      "name": "Angry Monkeys",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": -4,
+      "status": "even",
+      "seed": 22
+    },
+    {
+      "rank": 24,
+      "name": "Dare Devil",
+      "record": "0-1",
+      "wins": 0,
+      "losses": 1,
+      "played": 1,
+      "winPct": 0,
+      "diff": -4,
+      "status": "losing",
+      "seed": 14
+    },
+    {
+      "rank": 25,
+      "name": "Killer Dolphin",
+      "record": "1-1",
+      "wins": 1,
+      "losses": 1,
+      "played": 2,
+      "winPct": 0.5,
+      "diff": -5,
+      "status": "even",
+      "seed": 17
+    },
+    {
+      "rank": 26,
+      "name": "Competitive Intelligence Agency",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": -5,
+      "status": "losing",
+      "seed": 19
+    },
+    {
+      "rank": 27,
+      "name": "Ruthless",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": -5,
+      "status": "losing",
+      "seed": 13
+    },
+    {
+      "rank": 28,
+      "name": "Yacer Yacer Yacer",
+      "record": "0-2",
+      "wins": 0,
+      "losses": 2,
+      "played": 2,
+      "winPct": 0,
+      "diff": -9,
+      "status": "losing",
+      "seed": 18
+    }
+  ],
+  "bracket": {
+    "format": "double-elimination",
+    "seeding": "Swiss + round differential",
+    "status": "awaiting-seeding",
+    "resetRule": "Bracket reset is played only if the losers finalist wins the first championship series.",
+    "rounds": {
+      "winners": [
+        "Quarterfinals",
+        "Semifinals",
+        "Winners Final"
+      ],
+      "losers": [
+        "Losers Round 1",
+        "Losers Round 2",
+        "Losers Round 3",
+        "Losers Final"
+      ],
+      "finals": [
+        "Grand Final",
+        "Bracket Reset"
+      ]
+    },
+    "matches": {
+      "winners": [
+        {
+          "id": "quarterfinals-1",
+          "round": "Quarterfinals",
+          "slot": 1,
+          "home": null,
+          "away": null,
+          "homeScore": null,
+          "awayScore": null,
+          "status": "awaiting-seeding"
+        },
+        {
+          "id": "semifinals-1",
+          "round": "Semifinals",
+          "slot": 1,
+          "home": null,
+          "away": null,
+          "homeScore": null,
+          "awayScore": null,
+          "status": "awaiting-seeding"
+        },
+        {
+          "id": "winners-final-1",
+          "round": "Winners Final",
+          "slot": 1,
+          "home": null,
+          "away": null,
+          "homeScore": null,
+          "awayScore": null,
+          "status": "awaiting-seeding"
+        }
+      ],
+      "losers": [
+        {
+          "id": "losers-round-1-1",
+          "round": "Losers Round 1",
+          "slot": 1,
+          "home": null,
+          "away": null,
+          "homeScore": null,
+          "awayScore": null,
+          "status": "awaiting-seeding"
+        },
+        {
+          "id": "losers-round-2-1",
+          "round": "Losers Round 2",
+          "slot": 1,
+          "home": null,
+          "away": null,
+          "homeScore": null,
+          "awayScore": null,
+          "status": "awaiting-seeding"
+        },
+        {
+          "id": "losers-round-3-1",
+          "round": "Losers Round 3",
+          "slot": 1,
+          "home": null,
+          "away": null,
+          "homeScore": null,
+          "awayScore": null,
+          "status": "awaiting-seeding"
+        },
+        {
+          "id": "losers-final-1",
+          "round": "Losers Final",
+          "slot": 1,
+          "home": null,
+          "away": null,
+          "homeScore": null,
+          "awayScore": null,
+          "status": "awaiting-seeding"
+        }
+      ],
+      "finals": [
+        {
+          "id": "grand-final",
+          "round": "Grand Final",
+          "slot": 1,
+          "home": null,
+          "away": null,
+          "homeScore": null,
+          "awayScore": null,
+          "status": "awaiting-seeding"
+        },
+        {
+          "id": "bracket-reset",
+          "round": "Bracket Reset",
+          "slot": 1,
+          "home": null,
+          "away": null,
+          "homeScore": null,
+          "awayScore": null,
+          "status": "if-required"
+        }
+      ]
+    }
+  },
+  "champions": [
+    {
+      "season": 1,
+      "team": "AVL",
+      "teamName": "Avalanche",
+      "roster": [
+        "nept",
+        "nxso",
+        "SAINTPICKLE",
+        "Shock",
+        "VANISH",
+        "zg fafnir"
+      ]
+    },
+    {
+      "season": 2,
+      "team": "AVL",
+      "teamName": "Avalanche",
+      "roster": [
+        "Hug is so cool",
+        "nept",
+        "nxso",
+        "Pinkkyy yayyyy",
+        "SAINTPICKLE",
+        "TheNerdyOne (snek)"
+      ]
+    },
+    {
+      "season": 3,
+      "team": "BTD",
+      "teamName": "Brothers Til Death",
+      "roster": [
+        "| Pickle |",
+        "†Jacobus†",
+        "H1m",
+        "L1ghtCool",
+        "nept",
+        "Pinkkyy yayyyy",
+        "SAINTPICKLE",
+        "Samy",
+        "Sir ordinary",
+        "TheNerdyOne (snek)",
+        "Zolomon"
+      ]
+    },
+    {
+      "season": 4,
+      "team": "FM",
+      "teamName": "FM",
+      "roster": [
+        "†Jacobus†",
+        "fortune",
+        "ITS DAYZZZ FN",
+        "PickleTheGorilla",
+        "Stymie",
+        "Vegou",
+        "Zolomon"
+      ]
+    },
+    {
+      "season": 5,
+      "team": "ROS",
+      "teamName": "Running Off Shrooms",
+      "roster": [
+        "agonyfrl",
+        "THE LOB",
+        "FORUMER",
+        "Geeked Editor",
+        "Pop",
+        "Vegou",
+        "Zolomon"
+      ]
+    },
+    {
+      "season": 6,
+      "team": "C9",
+      "teamName": "C9",
+      "roster": [
+        "-tricky",
+        "5ddie",
+        "zerno."
+      ]
+    },
+    {
+      "season": 7,
+      "team": "BTD",
+      "teamName": "Brothers Til Death",
+      "roster": [
+        "| Pickle |",
+        "†Jacobus†",
+        "cross",
+        "Feathers.",
+        "fortune",
+        "Geeked Editor",
+        "H1m",
+        "mod3ee",
+        "Stymie",
+        "Twigz"
+      ]
+    },
+    {
+      "season": 8,
+      "team": "FSN",
+      "teamName": "Fusion",
+      "roster": [
+        "Akump",
+        "chezz",
+        "Domerrr",
+        "ephemeral",
+        "James.lul",
+        "JAY",
+        "Lotik",
+        "Paradox",
+        "Pnt",
+        "pxrcocet",
+        "Sir ordinary",
+        "uhmi9,",
+        "veloza",
+        "vexy"
+      ]
+    },
+    {
+      "season": 9,
+      "team": "CORE",
+      "teamName": "CORE",
+      "roster": [
+        ".smor",
+        "Akump",
+        ">Xen/nex",
+        "223",
+        "ephemeral",
+        "Granted",
+        "kaizen",
+        "ojmcl",
+        "wicked"
+      ]
+    }
+  ]
+}

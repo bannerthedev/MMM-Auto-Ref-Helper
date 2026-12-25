@@ -1,0 +1,216 @@
+// Gorilla Tag Auto Ref - local PC agent
+// Runs on the gaming PC. Polls the cloud bot (Railway) for the latest /autoref command,
+// serves it to the BepInEx plugin at http://127.0.0.1:38471/command, and launches
+// Gorilla Tag through Steam when a JOIN needs the game opened.
+
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const { gorillaTagRunning, launchGorillaTag, STEAM_URI } = require('./game-control');
+const { restampForStartup, parseCommand, isFreshJoin } = require('./command-state');
+
+const ENV_PATH = path.join(__dirname, '.env');
+require('dotenv').config({ path: ENV_PATH, override: true, quiet: true });
+
+const BOT_URL = (process.env.RAILWAY_URL || process.env.BOT_URL || '')
+  .trim()
+  .replace(/^['"]|['"]$/g, '')
+  .replace(/\/+$/, '');
+const AGENT_TOKEN = (process.env.AGENT_TOKEN || '')
+  .trim()
+  .replace(/^['"]|['"]$/g, '');
+const HOST = '127.0.0.1';
+const PORT = Number(process.env.LOCAL_PORT) || 38471;
+const POLL_MS = 1000;
+const PLUGIN_ONLINE_WINDOW_MS = 5000;
+
+if (!BOT_URL || !/^https?:\/\//i.test(BOT_URL)) {
+  console.error('Missing RAILWAY_URL (or BOT_URL), e.g. https://your-bot.up.railway.app');
+  process.exit(1);
+}
+if (!AGENT_TOKEN) {
+  console.error('Missing AGENT_TOKEN. It must match the AGENT_TOKEN variable on the cloud bot.');
+  process.exit(1);
+}
+
+let currentCommand = `${Date.now()}|NONE`;
+let lastRemoteCommand = null;
+let initialized = false;
+let pendingLaunch = false;
+let lastLaunchAt = 0;
+let lastPluginPollAt = 0;
+let lastGameRunning = false;
+let connected = false;
+let lastError = '';
+
+function pluginIsOnline() {
+  return Date.now() - lastPluginPollAt < PLUGIN_ONLINE_WINDOW_MS;
+}
+
+function applyRemoteCommand(remote, gameRunning) {
+  const parsed = parseCommand(remote);
+  if (!parsed) {
+    console.warn(`[agent] Ignoring malformed cloud command: ${remote}`);
+    return;
+  }
+
+  if (!initialized) {
+    initialized = true;
+    lastRemoteCommand = remote;
+    currentCommand = remote;
+    if (parsed.verb === 'JOIN' && isFreshJoin(remote, Date.now())) {
+      console.log(`[agent] Fresh JOIN waiting on startup: ${remote}`);
+      handleJoin(gameRunning);
+    } else {
+      console.log(`[agent] Baseline cloud command '${remote}' (not launched).`);
+    }
+    return;
+  }
+
+  if (remote === lastRemoteCommand) {
+    // Keep any locally restamped id; do not overwrite it with the old cloud id.
+    return;
+  }
+
+  lastRemoteCommand = remote;
+  currentCommand = remote;
+  console.log(`[agent] Command from cloud: ${remote}`);
+
+  if (parsed.verb === 'JOIN')
+    handleJoin(gameRunning);
+}
+
+function handleJoin(gameRunning) {
+  if (!gameRunning) {
+    pendingLaunch = true;
+    if (Date.now() - lastLaunchAt > 60000) {
+      lastLaunchAt = Date.now();
+      console.log(`[agent] Gorilla Tag not running; launching ${STEAM_URI}`);
+      launchGorillaTag();
+    } else {
+      console.log('[agent] Game launch already requested; keeping the new JOIN queued.');
+    }
+    return;
+  }
+
+  if (!pluginIsOnline()) {
+    pendingLaunch = true;
+    console.log('[agent] Plugin is not polling yet; JOIN will be re-stamped for its first poll.');
+  }
+}
+
+async function pollOnce() {
+  let gameRunning = false;
+  try {
+    gameRunning = await gorillaTagRunning();
+  } catch (err) {
+    gameRunning = false;
+  }
+  lastGameRunning = gameRunning;
+
+  const mod = pluginIsOnline();
+  const url = `${BOT_URL}/agent/command?game=${gameRunning ? 1 : 0}&mod=${mod ? 1 : 0}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+
+  let remote;
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${AGENT_TOKEN}`,
+        'Cache-Control': 'no-store',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!res.ok)
+      throw new Error(`HTTP ${res.status}`);
+    remote = (await res.text()).trim();
+  } catch (err) {
+    clearTimeout(timer);
+    const message = err && err.name === 'AbortError' ? 'request timed out' : (err && err.message) || String(err);
+    if (connected)
+      console.warn(`[agent] Lost cloud bot: ${message}`);
+    else if (message !== lastError)
+      console.warn(`[agent] Waiting for cloud bot at ${BOT_URL}: ${message}`);
+    connected = false;
+    lastError = message;
+    return;
+  }
+
+  if (!connected)
+    console.log(`[agent] Connected to cloud bot at ${BOT_URL}`);
+  connected = true;
+  lastError = '';
+
+  applyRemoteCommand(remote, gameRunning);
+}
+
+const server = http.createServer((req, res) => {
+  const url = new URL(req.url || '/', 'http://localhost');
+
+  if (req.method === 'GET' && url.pathname === '/command') {
+    lastPluginPollAt = Date.now();
+
+    if (pendingLaunch) {
+      pendingLaunch = false;
+      const next = restampForStartup(currentCommand, Date.now());
+      currentCommand = next.command;
+      console.log(`[agent] Re-stamped command for game startup: ${currentCommand}`);
+    }
+
+    res.writeHead(200, {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(currentCommand);
+    return;
+  }
+
+  if (req.method === 'GET' && url.pathname === '/') {
+    res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end(
+      `AutoRef local agent running.\n` +
+      `Cloud bot: ${BOT_URL}\n` +
+      `Cloud connected: ${connected}\n` +
+      `Gorilla Tag running: ${lastGameRunning}\n` +
+      `Plugin online: ${pluginIsOnline()}\n`,
+    );
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Not found');
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`Port ${PORT} is already in use. Close the other program using it and try again.`);
+  } else {
+    console.error('Agent HTTP server error:', err);
+  }
+  process.exit(1);
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`[agent] Serving plugin at http://${HOST}:${PORT}/command`);
+  console.log(`[agent] Polling cloud bot at ${BOT_URL}/agent/command`);
+});
+
+let polling = false;
+function schedulePoll() {
+  if (polling) return;
+  polling = true;
+  pollOnce().finally(() => {
+    polling = false;
+  });
+}
+
+schedulePoll();
+setInterval(schedulePoll, POLL_MS);
+
+process.on('SIGINT', () => {
+  server.close();
+  process.exit(0);
+});
