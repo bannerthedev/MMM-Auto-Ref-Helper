@@ -24,11 +24,40 @@ The same Railway service also serves the MMM League website API:
 
 - `GET /health` — bot + league health check
 - `GET /public/season`, `/public/teams`, `/public/standings`, `/public/bracket`, `/public/champions`, `/public/league`
-- `GET /public/player-stats` — verified player stats
+- `GET /public/player-stats` — verified player stats (no Discord IDs in the public feed)
 - `POST /auth/discord`, `POST /auth/verify`, `GET /player/me` — Discord sign-in with bot DM verification
 - `GET /privacy` — privacy policy
+- `GET /admin/player-stats`, `PUT /admin/player-stats`, `DELETE /admin/player-stats/:discordId` — staff stats sync, authenticated with `x-api-key` (or `Authorization: Bearer`) matching `BOT_API_KEY` or `AGENT_TOKEN`
+- `POST /autoref/player-stats` — Auto Ref agent sync endpoint, authenticated with `Authorization: Bearer <AGENT_TOKEN>`
 
-League data comes from `data/league.json` (Season X, 28 teams, standings, bracket, champions). The Discord bot reads the same file for `/autoref league` and the season rules line in `/autoref code`.
+League data comes from `data/league.json` (Season X, 28 teams, standings, bracket, champions, plus the retired team list used to derive retired captains' team history). The Discord bot reads the same file for `/autoref league` and the season rules line in `/autoref code`.
+
+### Player stats sync
+
+Player records live in `data/player-stats.json` (override with `PLAYER_STATS_FILE`). The seeded record for `banner1234` includes the retired **Freaks (FRKS)** team with **Captain** status.
+
+Supported record fields: `discordId`, `name`, `username`, `currentTeam`, `teamHistory` (strings or objects with `name`, `tag`, `role`, `captain`, `retired`), `season`, `rank`, `wins`, `losses`, `averageRunSeconds`, `totalTags`, `longestRunSeconds`, `timeCaps`, `seedingPosition`, `bracketPosition`.
+
+Team names and tags in `teamHistory` are canonicalized against `data/league.json` (so `"FRKS"` resolves to **Freaks · FRKS · Retired**), and any retired team in `data/league.json` whose `captain` matches the player's username is attached automatically with **Captain · Retired** status.
+
+Example sync:
+
+```powershell
+$headers = @{ 'Content-Type' = 'application/json'; 'x-api-key' = $env:AGENT_TOKEN }
+$body = @{
+  player = @{
+    discordId = '1101643714033623120'
+    totalTags = 12
+    longestRunSeconds = 125
+    timeCaps = 3
+    wins = 4
+    losses = 2
+  }
+} | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Put -Uri 'https://mmm-auto-ref-helper-production.up.railway.app/admin/player-stats' -Headers $headers -Body $body
+```
+
+On Railway's ephemeral filesystem, attach a persistent volume and set `PLAYER_STATS_FILE` to a file on that volume so live updates survive redeploys. `data/player-stats.json` in the repo is loaded as the baseline seed.
 
 Generate an agent token:
 

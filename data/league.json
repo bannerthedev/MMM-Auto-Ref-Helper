@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-25T01:18:34.408Z",
+  "updatedAt": "2026-12-25T02:17:14.053Z",
   "season": "Season X",
   "seasonNumber": 10,
   "seasonRoman": "X",
@@ -10,6 +10,318 @@
   "format": "Team-wide Tag",
   "teamCount": 28,
   "retiredTeamCount": 62,
+  "retired": [
+    {
+      "name": "Nova Core",
+      "tag": "NC",
+      "captain": "drix.legitt"
+    },
+    {
+      "name": "Vortex Fumes",
+      "tag": "VF",
+      "captain": "havic.3"
+    },
+    {
+      "name": "Blue Berry Combo",
+      "tag": "BBC",
+      "captain": "evangambles"
+    },
+    {
+      "name": "Avalanche",
+      "tag": "AVL",
+      "captain": "cgt.nxeo"
+    },
+    {
+      "name": "For Good",
+      "tag": "FG",
+      "captain": "cgt.poiker"
+    },
+    {
+      "name": "Fast Banana Industry",
+      "tag": "FBI",
+      "captain": "luvordinary."
+    },
+    {
+      "name": "Brothers Til Death",
+      "tag": "BTD",
+      "captain": "cgt.jacobus"
+    },
+    {
+      "name": "Technology Evolved Chimps",
+      "tag": "TEC",
+      "captain": "thegoat.feathers"
+    },
+    {
+      "name": "Umbral Monkeys",
+      "tag": "UM",
+      "captain": "da.fat.flakkes"
+    },
+    {
+      "name": "Lucky Fingers",
+      "tag": "LF",
+      "captain": "cgt.boltz"
+    },
+    {
+      "name": "Warner Bros",
+      "tag": "WB",
+      "captain": "bubitha"
+    },
+    {
+      "name": "Timeless",
+      "tag": "TL",
+      "captain": "p.o.s.e.i.don"
+    },
+    {
+      "name": "Baby Girl",
+      "tag": "BBG",
+      "captain": "gloom.fr"
+    },
+    {
+      "name": "Cigar",
+      "tag": "CIG",
+      "captain": "cgt.domtofreaky"
+    },
+    {
+      "name": "KISS",
+      "tag": "KS",
+      "captain": "volx.lul"
+    },
+    {
+      "name": "Calamity",
+      "tag": "CLMTY",
+      "captain": "grapeisanoob"
+    },
+    {
+      "name": "Velocity X",
+      "tag": "VX",
+      "captain": "wavizlk"
+    },
+    {
+      "name": "BeeHive",
+      "tag": "BH",
+      "captain": "bh.kyouki"
+    },
+    {
+      "name": "Club0",
+      "tag": "C0",
+      "captain": "tokyo.lul"
+    },
+    {
+      "name": "The Fellas",
+      "tag": "TF",
+      "captain": "otkiscrackedyt"
+    },
+    {
+      "name": "I Could Care Less",
+      "tag": "ICCL",
+      "captain": "callmegooder"
+    },
+    {
+      "name": "Sexy Kittens",
+      "tag": "SK",
+      "captain": "cgtfresh"
+    },
+    {
+      "name": "Ascend",
+      "tag": "ASD",
+      "captain": "cgt.kairo"
+    },
+    {
+      "name": "The Fulgers",
+      "tag": "TF",
+      "captain": "bubba9023."
+    },
+    {
+      "name": "Oni",
+      "tag": "ONI",
+      "captain": "drix.legit"
+    },
+    {
+      "name": "Syndicate",
+      "tag": "SYN",
+      "captain": "xthenerdyonex"
+    },
+    {
+      "name": "Ghost",
+      "tag": "GHT",
+      "captain": "cgt.volx"
+    },
+    {
+      "name": "Dangerous Drivers",
+      "tag": "DD",
+      "captain": "cgt.andrew"
+    },
+    {
+      "name": "Catalyst",
+      "tag": "CAT",
+      "captain": "M1dn1ght"
+    },
+    {
+      "name": "No Mercy",
+      "tag": "NM",
+      "captain": "willyvryt"
+    },
+    {
+      "name": "Warden",
+      "tag": "WRD",
+      "captain": "supercross.reaps"
+    },
+    {
+      "name": "The Sexy Monkeys",
+      "tag": "TSM",
+      "captain": "gtc.vxmp"
+    },
+    {
+      "name": "Hearts",
+      "tag": "HEARTS",
+      "captain": "kaizen.lul"
+    },
+    {
+      "name": "Reapers",
+      "tag": "RPR",
+      "captain": "RPRSped"
+    },
+    {
+      "name": "Goldens Trophy Clan",
+      "tag": "GTC",
+      "captain": "elijahselmer_85272"
+    },
+    {
+      "name": "Valhallas",
+      "tag": "VAL",
+      "captain": "not.flakkes"
+    },
+    {
+      "name": "Ascension",
+      "tag": "ASC",
+      "captain": "cgt.twich"
+    },
+    {
+      "name": "Hazard Hybrids",
+      "tag": "HH",
+      "captain": "daytonwq_89311"
+    },
+    {
+      "name": "The Tethered Apes",
+      "tag": "TTA",
+      "captain": "johnnyboy812"
+    },
+    {
+      "name": "Ascending Angels",
+      "tag": "AA",
+      "captain": "ducky006603"
+    },
+    {
+      "name": "Pretty Pink Pandas",
+      "tag": "PPP",
+      "captain": "zevi.delulu"
+    },
+    {
+      "name": "Tier Zero",
+      "tag": "TZ",
+      "captain": "sakecondition"
+    },
+    {
+      "name": "Fusion",
+      "tag": "FNS",
+      "captain": "phoenix_vr10"
+    },
+    {
+      "name": "Alatsuki",
+      "tag": "AKI",
+      "captain": "axm6"
+    },
+    {
+      "name": "XSET",
+      "tag": "XSET",
+      "captain": "firegt0704_11803"
+    },
+    {
+      "name": "Be Right Back",
+      "tag": "BRB",
+      "captain": "thegoat.feathers"
+    },
+    {
+      "name": "Next Level Branches",
+      "tag": "NLB",
+      "captain": "cgt.xyric"
+    },
+    {
+      "name": "Lost Lectures",
+      "tag": "LL",
+      "captain": "ooo tino"
+    },
+    {
+      "name": "Shawty",
+      "tag": "SHWTY",
+      "captain": "anchqrs"
+    },
+    {
+      "name": "556",
+      "tag": "556",
+      "captain": "saintpicklee"
+    },
+    {
+      "name": "Sovereign",
+      "tag": "SOV",
+      "captain": "v1cv."
+    },
+    {
+      "name": "Pantheon",
+      "tag": "PAN",
+      "captain": "skyy.cgt"
+    },
+    {
+      "name": "Running Off Shrooms",
+      "tag": "ROS",
+      "captain": "passionate_yur"
+    },
+    {
+      "name": "Krusty Krab",
+      "tag": "KK",
+      "captain": "phoenix_cgt"
+    },
+    {
+      "name": "The Branch Champs",
+      "tag": "TBC",
+      "captain": "helloguys9174"
+    },
+    {
+      "name": "Monke Militia",
+      "tag": "MM",
+      "captain": "pheetheididot"
+    },
+    {
+      "name": "Baddie",
+      "tag": "BAD",
+      "captain": "therealducky18"
+    },
+    {
+      "name": "Crimson Chaos Collective",
+      "tag": "CCC",
+      "captain": "zain002454"
+    },
+    {
+      "name": "Freaks",
+      "tag": "FRKS",
+      "captain": "banner1234"
+    },
+    {
+      "name": "Party Hat Pirates",
+      "tag": "PHP",
+      "captain": "deangelo.delo"
+    },
+    {
+      "name": "Lyft",
+      "tag": "LYFT",
+      "captain": "pace.cgt"
+    },
+    {
+      "name": "Resurrected",
+      "tag": "RES",
+      "captain": "cgt.retro"
+    }
+  ],
   "teams": [
     {
       "name": "Pure",
