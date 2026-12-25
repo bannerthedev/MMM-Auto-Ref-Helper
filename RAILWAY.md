@@ -14,7 +14,7 @@ Set these Railway variables:
 - `GUILD_ID` — the Discord server ID for instant `/autoref` registration (optional, but recommended).
 - `AGENT_TOKEN` — a long random secret shared with the PC agent.
 - `DISCORD_CLIENT_ID` — OAuth2 client ID (`1578572263429505185` for MMM Auto Ref Helper).
-- `DISCORD_CLIENT_SECRET` — OAuth2 client secret from the Discord Developer Portal (only needed for website sign-in).
+- `DISCORD_CLIENT_SECRET` — optional. Website sign-in uses OAuth2 PKCE, so no client secret is required; set it only if you want the older secret-based fallback.
 - `DISCORD_REDIRECT_URI` — default website redirect (`https://monkeleague.netlify.app/`).
 - `ALLOWED_ORIGINS` — comma-separated site origins allowed to call the API directly (`https://monkeleague.netlify.app,http://localhost:4173`).
 
