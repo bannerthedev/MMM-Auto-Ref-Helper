@@ -19,11 +19,10 @@ const CODE_TTL_MS = 5 * 60 * 1000;
 const CODE_LENGTH = 10;
 const MAX_BODY_BYTES = 256 * 1024;
 const STATS_FILE = (process.env.PLAYER_STATS_FILE || path.join(__dirname, 'data', 'player-stats.json')).trim();
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || [
-  'https://monkeleague.netlify.app',
-  'http://localhost:4173',
-  'http://localhost:5173',
-].join(','))
+// CORS: the API uses bearer tokens (never cookies), so any site origin can call
+// it safely. Reflecting the caller's origin keeps https://mmmleague.org, the
+// www host, local previews, and Cloudflare Pages preview URLs all working.
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
@@ -301,9 +300,12 @@ function corsHeaders(req) {
   const headers = {
     'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type,Authorization,x-api-key',
+    'Access-Control-Max-Age': '86400',
     Vary: 'Origin',
   };
-  if (origin && ALLOWED_ORIGINS.includes(origin)) headers['Access-Control-Allow-Origin'] = origin;
+  if (origin && (ALLOWED_ORIGINS.includes('*') || ALLOWED_ORIGINS.includes(origin))) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
   return headers;
 }
 
@@ -739,14 +741,7 @@ async function handleSiteApi(req, res, deps) {
   const client = deps && typeof deps.getClient === 'function' ? deps.getClient() : null;
   const status = deps && typeof deps.getStatus === 'function' ? deps.getStatus() : {};
 
-  if (method === 'OPTIONS' && (
-    pathname.startsWith('/auth/')
-    || pathname === '/player/me'
-    || pathname.startsWith('/public/')
-    || pathname.startsWith('/admin/player-stats')
-    || pathname === '/autoref/player-stats'
-    || pathname === '/autoref/match-report'
-  )) {
+  if (method === 'OPTIONS') {
     res.writeHead(204, corsHeaders(req));
     res.end();
     return true;
@@ -754,10 +749,14 @@ async function handleSiteApi(req, res, deps) {
 
   if (method === 'GET' && pathname === '/health') {
     const summary = league.seasonSummary();
+    const discordOnline = Boolean(client && typeof client.isReady === 'function' && client.isReady());
     sendJson(res, 200, {
       ok: true,
       service: 'MMM Auto Ref Helper',
       time: new Date().toISOString(),
+      discordOnline,
+      botOnline: discordOnline,
+      discordTag: client && client.user ? client.user.tag : null,
       agentOnline: Boolean(status.agentOnline),
       gameRunning: Boolean(status.gameRunning),
       modOnline: Boolean(status.modOnline),
@@ -1042,7 +1041,7 @@ async function handleSiteApi(req, res, deps) {
     }
     const redirectUri = typeof body.redirectUri === 'string' && body.redirectUri
       ? body.redirectUri
-      : (process.env.DISCORD_REDIRECT_URI || 'https://monkeleague.netlify.app/');
+      : (process.env.DISCORD_REDIRECT_URI || 'https://mmmleague.org/');
     let token;
     let user;
     try {
