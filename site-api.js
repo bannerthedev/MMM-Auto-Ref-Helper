@@ -15,8 +15,6 @@ const league = require('./league');
 const DISCORD_API = 'https://discord.com/api/v10';
 const DISCORD_CLIENT_ID = (process.env.DISCORD_CLIENT_ID || '1578572263429505185').trim();
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-const CODE_TTL_MS = 5 * 60 * 1000;
-const CODE_LENGTH = 10;
 const MAX_BODY_BYTES = 256 * 1024;
 const STATS_FILE = (process.env.PLAYER_STATS_FILE || path.join(__dirname, 'data', 'player-stats.json')).trim();
 // CORS: the API uses bearer tokens (never cookies), so any site origin can call
@@ -27,7 +25,6 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*')
   .map((s) => s.trim())
   .filter(Boolean);
 
-const pendingCodes = new Map(); // userId -> { code, expiresAt }
 const sessions = new Map();      // token  -> { userId, expiresAt }
 const players = new Map();       // userId -> aggregate record
 const processedMatches = new Map(); // matchId -> summary (prevents double-counted retries)
@@ -341,14 +338,6 @@ function readBody(req) {
     });
     req.on('error', reject);
   });
-}
-
-function issueCode() {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  const bytes = crypto.randomBytes(CODE_LENGTH);
-  for (let i = 0; i < CODE_LENGTH; i += 1) code += alphabet[bytes[i] % alphabet.length];
-  return code;
 }
 
 function issueToken() {
@@ -722,20 +711,6 @@ function applyMatchPlayer(record, entry, report) {
   return record;
 }
 
-async function sendVerificationDm(client, discordId, code) {
-  if (!client || !client.isReady || !client.isReady()) return { sent: false, reason: 'bot_offline' };
-  try {
-    const user = await client.users.fetch(String(discordId));
-    await user.send({
-      content: `Your MMM player portal verification code is **${code}**. It expires in 5 minutes.`,
-      allowedMentions: { parse: [] },
-    });
-    return { sent: true };
-  } catch (err) {
-    return { sent: false, reason: err && err.code === 50007 ? 'dms_disabled' : 'dm_failed' };
-  }
-}
-
 async function handleSiteApi(req, res, deps) {
   const requestUrl = new URL(req.url || '/', 'http://localhost');
   const pathname = requestUrl.pathname.replace(/\/+$/, '') || '/';
@@ -1069,49 +1044,16 @@ async function handleSiteApi(req, res, deps) {
       return true;
     }
     upsertPlayer(user);
-    const verifyCode = issueCode();
-    console.log('[auth] issued verification code for', String(user.id));
-    pendingCodes.set(String(user.id), { code: verifyCode, expiresAt: Date.now() + CODE_TTL_MS });
-    const delivery = await sendVerificationDm(client, user.id, verifyCode);
-    if (!delivery.sent) {
-      sendJson(res, 409, {
-        error: delivery.reason === 'dms_disabled'
-          ? 'The MMM bot could not DM you. Enable direct messages from server members and try again.'
-          : delivery.reason === 'bot_offline'
-            ? 'The MMM bot is still connecting to Discord. Try again in a moment.'
-            : 'The MMM bot could not send a verification code right now. Try again shortly.',
-        reason: delivery.reason,
-      }, req);
-      return true;
-    }
-    sendJson(res, 200, { userId: String(user.id), delivered: true }, req);
+    // Discord OAuth already proves account ownership, so issue the player
+    // session directly instead of sending a second verification code by DM.
+    const sessionToken = issueToken();
+    sessions.set(sessionToken, { userId: String(user.id), expiresAt: Date.now() + SESSION_TTL_MS });
+    sendJson(res, 200, { userId: String(user.id), token: sessionToken, expiresIn: SESSION_TTL_MS / 1000 }, req);
     return true;
   }
 
   if (method === 'POST' && pathname === '/auth/verify') {
-    const body = await readBody(req);
-    const userId = body && body.userId;
-    const code = body && body.code;
-    if (!userId || !code) {
-      sendJson(res, 400, { error: 'Missing user or code.' }, req);
-      return true;
-    }
-    const pending = pendingCodes.get(String(userId));
-    if (!pending || pending.expiresAt < Date.now()) {
-      pendingCodes.delete(String(userId));
-      sendJson(res, 400, { error: 'That verification code expired. Sign in again.' }, req);
-      return true;
-    }
-    const expected = Buffer.from(pending.code);
-    const supplied = Buffer.from(String(code).trim().toUpperCase());
-    if (expected.length !== supplied.length || !crypto.timingSafeEqual(expected, supplied)) {
-      sendJson(res, 400, { error: 'That verification code is not correct.' }, req);
-      return true;
-    }
-    pendingCodes.delete(String(userId));
-    const token = issueToken();
-    sessions.set(token, { userId: String(userId), expiresAt: Date.now() + SESSION_TTL_MS });
-    sendJson(res, 200, { token, expiresIn: SESSION_TTL_MS / 1000 }, req);
+    sendJson(res, 410, { error: 'Discord sign-in no longer needs a verification code. Sign in again to continue.' }, req);
     return true;
   }
 
@@ -1136,11 +1078,10 @@ async function handleSiteApi(req, res, deps) {
       service: 'MMM Auto Ref Helper',
       collection: [
         'Discord user ID, username, display name, avatar and banner for sign-in',
-        'One-time verification codes delivered by Discord DM',
         'Verified match statistics submitted by MMM referees and the Auto Ref',
       ],
       use: 'Only to authenticate players, display verified league statistics and operate the MMM player portal.',
-      retention: 'Verification codes expire after 5 minutes. Player session tokens expire after 7 days.',
+      retention: 'Player session tokens expire after 7 days.',
       contact: 'Open a ticket in the official MMM Discord: https://discord.gg/mmml',
     }, req);
     return true;

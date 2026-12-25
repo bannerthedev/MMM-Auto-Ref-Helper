@@ -25,7 +25,7 @@ The same Railway service also serves the MMM League website API:
 - `GET /health` — bot + league health check (includes `discordOnline`, `botOnline`, and `discordTag`, e.g. `MMM Auto Ref Helper#9997`)
 - `GET /public/season`, `/public/teams`, `/public/standings`, `/public/bracket`, `/public/champions`, `/public/league`
 - `GET /public/player-stats` — verified player stats (no Discord IDs in the public feed)
-- `POST /auth/discord`, `POST /auth/verify`, `GET /player/me` — Discord sign-in with bot DM verification
+- `POST /auth/discord`, `GET /player/me` — Discord OAuth sign-in; the session token is issued directly (no DM verification code)
 - `GET /privacy` — privacy policy
 - `GET /admin/player-stats`, `PUT /admin/player-stats`, `DELETE /admin/player-stats/:discordId` — staff stats sync, authenticated with `x-api-key` (or `Authorization: Bearer`) matching `BOT_API_KEY` or `AGENT_TOKEN`
 - `POST /autoref/player-stats` — Auto Ref agent sync endpoint, authenticated with `Authorization: Bearer <AGENT_TOKEN>`
