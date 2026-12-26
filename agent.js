@@ -8,6 +8,7 @@ const path = require('path');
 const http = require('http');
 const { gorillaTagRunning, launchGorillaTag, STEAM_URI } = require('./game-control');
 const { restampForStartup, parseCommand, isFreshJoin } = require('./command-state');
+const clipEncode = require('./clip-encode');
 
 const ENV_PATH = path.join(__dirname, '.env');
 require('dotenv').config({ path: ENV_PATH, override: true, quiet: true });
@@ -23,6 +24,9 @@ const HOST = '127.0.0.1';
 const PORT = Number(process.env.LOCAL_PORT) || 38471;
 const POLL_MS = 1000;
 const PLUGIN_ONLINE_WINDOW_MS = 5000;
+const CHEAT_CLIP_BODY_LIMIT = 12 * 1024 * 1024;
+const CHEAT_CLIP_MAX_FRAMES = 80;
+const CHEAT_CLIP_MAX_RAW_BYTES = 8 * 1024 * 1024;
 
 if (!BOT_URL || !/^https?:\/\//i.test(BOT_URL)) {
   console.error('Missing RAILWAY_URL (or BOT_URL), e.g. https://your-bot.up.railway.app');
@@ -145,6 +149,177 @@ async function pollOnce() {
   lastError = '';
 
   applyRemoteCommand(remote, gameRunning);
+}
+
+function cleanAgentText(value, maxLength = 200) {
+  return String(value == null ? '' : value)
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength);
+}
+
+function slugPart(value, maxLength = 24) {
+  const slug = String(value || '')
+    .replace(/[^A-Za-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, maxLength);
+  return slug || 'clip';
+}
+
+function decodeCheatClipPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+    throw Object.assign(new Error('Cheat clip payload must be a JSON object.'), { status: 400 });
+
+  const width = Number(payload.width);
+  const height = Number(payload.height);
+  const fps = Number(payload.fps);
+  if (!Number.isInteger(width) || !Number.isInteger(height) ||
+      width < 16 || height < 16 || width > 960 || height > 540 ||
+      (width % 2) !== 0 || (height % 2) !== 0) {
+    throw Object.assign(new Error('Invalid cheat clip dimensions.'), { status: 400 });
+  }
+  if (!Number.isInteger(fps) || fps < 1 || fps > 15)
+    throw Object.assign(new Error('Invalid cheat clip frame rate.'), { status: 400 });
+  if (!Array.isArray(payload.frames) || !payload.frames.length ||
+      payload.frames.length > CHEAT_CLIP_MAX_FRAMES) {
+    throw Object.assign(new Error('Cheat clip frame count is invalid.'), { status: 400 });
+  }
+
+  const expected = width * height;
+  const maxEncodedLength = Math.ceil(expected / 3) * 4 + 4;
+  const frames = [];
+  let totalBytes = 0;
+  for (let i = 0; i < payload.frames.length; i++) {
+    const encoded = payload.frames[i];
+    if (typeof encoded !== 'string' || encoded.length > maxEncodedLength ||
+        (encoded.length % 4) !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) {
+      throw Object.assign(new Error(`Cheat clip frame ${i} is not valid base64.`), { status: 400 });
+    }
+    const frame = Buffer.from(encoded, 'base64');
+    if (frame.length !== expected)
+      throw Object.assign(new Error(`Cheat clip frame ${i} has the wrong size.`), { status: 400 });
+    totalBytes += frame.length;
+    if (totalBytes > CHEAT_CLIP_MAX_RAW_BYTES)
+      throw Object.assign(new Error('Cheat clip frames are too large.'), { status: 413 });
+    frames.push(frame);
+  }
+
+  const reasons = Array.isArray(payload.reasons)
+    ? payload.reasons.map((r) => cleanAgentText(r, 40)).filter(Boolean).slice(0, 8)
+    : [];
+  if (!reasons.length) reasons.push('cheating');
+
+  return {
+    width,
+    height,
+    fps,
+    frames,
+    player: cleanAgentText(payload.player, 80) || 'Unknown Player',
+    reasons,
+    detail: cleanAgentText(payload.detail, 300),
+    team1: cleanAgentText(payload.team1, 80),
+    team2: cleanAgentText(payload.team2, 80),
+    roomCode: cleanAgentText(payload.roomCode, 40),
+    recordedAt: cleanAgentText(payload.recordedAt, 40),
+    durationSeconds: Number.isFinite(Number(payload.durationSeconds))
+      ? Number(payload.durationSeconds)
+      : frames.length / fps,
+  };
+}
+
+async function forwardCheatClip(req, res) {
+  let payload;
+  try {
+    const raw = await readRequestBody(req, CHEAT_CLIP_BODY_LIMIT, 'Cheat clip');
+    payload = JSON.parse(raw);
+  } catch (err) {
+    const status = err && err.status ? err.status : 400;
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({
+      error: status === 413 ? 'Cheat clip is too large.' : 'Cheat clip must be valid JSON.',
+    }));
+    return;
+  }
+
+  let clip;
+  try {
+    clip = decodeCheatClipPayload(payload);
+  } catch (err) {
+    const status = err && err.status ? err.status : 400;
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: (err && err.message) || 'Invalid cheat clip.' }));
+    return;
+  }
+
+  let encoded;
+  try {
+    encoded = await clipEncode.encodeClip(clip.frames, clip.width, clip.height, clip.fps);
+  } catch (err) {
+    console.warn('[agent] Could not encode cheat clip:', err && err.message ? err.message : err);
+    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: 'Could not encode cheat clip.' }));
+    return;
+  }
+
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const filename = `cheat-${slugPart(clip.reasons[0], 24)}-${slugPart(clip.player, 24)}-${stamp}.${encoded.ext}`;
+  const metadata = {
+    player: clip.player,
+    reasons: clip.reasons,
+    detail: clip.detail,
+    team1: clip.team1,
+    team2: clip.team2,
+    roomCode: clip.roomCode,
+    recordedAt: clip.recordedAt,
+    durationSeconds: clip.durationSeconds,
+    fps: clip.fps,
+    width: clip.width,
+    height: clip.height,
+    frameFormat: 'rgb332',
+    encoder: encoded.encoder,
+  };
+  const forwardBody = JSON.stringify({
+    filename,
+    contentType: encoded.contentType,
+    clipBase64: encoded.buffer.toString('base64'),
+    metadata,
+  });
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 60000);
+  try {
+    const response = await fetch(`${BOT_URL}/autoref/cheat-clip`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${AGENT_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: forwardBody,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const text = await response.text();
+    let summary = '';
+    try {
+      const data = JSON.parse(text);
+      if (data && data.posted) summary = ` posted=${data.filename || filename}`;
+      else if (data && data.error) summary = ` error=${cleanAgentText(data.error, 120)}`;
+    } catch { }
+    console.log(`[agent] Cheat clip forwarded (${encoded.encoder}, ${encoded.buffer.length} bytes, ` +
+      `${clip.frames.length} frames): HTTP ${response.status}${summary}`);
+    res.writeHead(response.status, {
+      'Content-Type': response.headers.get('content-type') || 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(text);
+  } catch (err) {
+    clearTimeout(timer);
+    const message = err && err.name === 'AbortError' ? 'railway timed out' : (err && err.message) || String(err);
+    console.warn(`[agent] Cheat clip forward failed: ${message}`);
+    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ error: 'Could not reach the MMM cloud bot: ' + message }));
+  }
 }
 
 function readRequestBody(req, limitBytes, label = 'Request') {
@@ -330,6 +505,19 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'POST' && (url.pathname === '/autoref/cheat-clip' || url.pathname === '/cheat-clip')) {
+    forwardCheatClip(req, res).catch((err) => {
+      console.error('[agent] Cheat clip handler failed:', err);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Could not process cheat clip.' }));
+      } else {
+        res.end();
+      }
+    });
+    return;
+  }
+
   if (req.method === 'GET' && url.pathname === '/command') {
     lastPluginPollAt = Date.now();
 
@@ -374,8 +562,10 @@ server.on('error', (err) => {
 });
 
 server.listen(PORT, HOST, () => {
+  const ffmpeg = clipEncode.findFfmpeg();
   console.log(`[agent] Serving plugin at http://${HOST}:${PORT}/command`);
   console.log(`[agent] Polling cloud bot at ${BOT_URL}/agent/command`);
+  console.log(`[agent] Cheat clips: ${ffmpeg ? 'MP4 via FFmpeg' : 'animated GIF fallback (set FFMPEG_PATH for MP4)'}`);
 });
 
 let polling = false;

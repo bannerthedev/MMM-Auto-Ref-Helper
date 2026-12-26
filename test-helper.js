@@ -223,10 +223,121 @@ const rules = require('./autoref-rules');
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
   }
 
+  const clipEncode = require('./clip-encode');
+
+  // ---------------------------------------------------------------- cheating clip encoding
+  {
+    const w = 16, h = 16;
+    const frameA = Buffer.alloc(w * h);
+    const frameB = Buffer.alloc(w * h);
+    for (let i = 0; i < w * h; i++) {
+      frameA[i] = (i * 7 + 3) & 255;
+      frameB[i] = (i * 13 + 91) & 255;
+    }
+    const gif = clipEncode.encodeGif([frameA, frameB], w, h, 5);
+    assert.strictEqual(gif.slice(0, 6).toString('ascii'), 'GIF89a');
+    assert.strictEqual(gif[gif.length - 1], 0x3b, 'GIF trailer');
+    assert.ok(gif.includes(Buffer.from('NETSCAPE2.0', 'ascii')), 'looping extension');
+    assert.strictEqual(clipEncode.RGB332_PALETTE.length, 768);
+    // 160x90 clip from the plugin scale is valid too.
+    const pluginW = 384, pluginH = 216;
+    const pluginFrames = [];
+    for (let f = 0; f < 5; f++) {
+      const frame = Buffer.alloc(pluginW * pluginH);
+      for (let i = 0; i < frame.length; i++) frame[i] = (i + f * 31) & 255;
+      pluginFrames.push(frame);
+    }
+    const pluginGif = clipEncode.encodeGif(pluginFrames, pluginW, pluginH, 5);
+    assert.ok(pluginGif.length > 1000);
+    assert.strictEqual(pluginGif[pluginGif.length - 1], 0x3b);
+    assert.throws(() => clipEncode.encodeGif([Buffer.alloc(4)], w, h, 5), /wrong size/);
+    assert.throws(() => clipEncode.validateFrames([frameA], 17, 16), /dimensions/);
+    assert.strictEqual(clipEncode.expandRgb332([frameA], w, h).length, w * h * 3);
+  }
+
+  // ---------------------------------------------------------------- cheat webhook (agent auth)
+  {
+    const meta = rules.sanitizeClipMetadata({
+      player: 'Cheater\nName', reasons: ['under_map', 'speed'], detail: 'y=-20m',
+      team1: 'FATE', team2: 'Pure', roomCode: 'ABCD', recordedAt: '2026-12-25T00:00:00Z',
+      durationSeconds: 8, fps: 5, width: 384, height: 216, encoder: 'gif',
+    });
+    assert.strictEqual(meta.player, 'Cheater Name');
+    assert.deepStrictEqual(meta.reasons, ['under_map', 'speed']);
+
+    const fakeGif = Buffer.from('GIF89a-测试-clip-bytes', 'utf8');
+    const prepared = rules.prepareCheatClipPayload({
+      filename: '../evil.gif', contentType: 'image/gif',
+      clipBase64: fakeGif.toString('base64'), metadata: meta,
+    });
+    assert.strictEqual(prepared.filename.includes('..'), false, 'unsafe filename replaced');
+    assert.ok(/^cheat-under-map-Cheater-Name-\d{8}T\d{6}Z\.gif$/.test(prepared.filename), prepared.filename);
+    assert.deepStrictEqual(prepared.clipBuffer, fakeGif);
+    assert.throws(() => rules.prepareCheatClipPayload({
+      contentType: 'image/gif', clipBase64: 'not base64!!',
+    }), /not valid base64/);
+    assert.throws(() => rules.prepareCheatClipPayload({
+      contentType: 'application/octet-stream', clipBase64: fakeGif.toString('base64'),
+    }), /Unsupported cheat clip type/);
+
+    const multipart = rules.buildCheatWebhookMultipart({
+      ...prepared, boundary: '----AutoRefTestBoundary123',
+    });
+    assert.strictEqual(multipart.contentType, 'multipart/form-data; boundary=----AutoRefTestBoundary123');
+    const payload = JSON.parse(multipart.payloadJson);
+    assert.strictEqual(payload.content, '@admin Do you guys think this is cheating?');
+    assert.deepStrictEqual(payload.allowed_mentions, { parse: [] });
+    assert.strictEqual(payload.attachments[0].filename, prepared.filename);
+    assert.ok(multipart.body.includes(Buffer.from('@admin Do you guys think this is cheating?')));
+    assert.ok(multipart.body.includes(fakeGif));
+    assert.ok(multipart.body.includes(Buffer.from(`name="files[0]"; filename="${prepared.filename}"`)));
+    const endMarker = Buffer.from('------AutoRefTestBoundary123--\r\n');
+    assert.strictEqual(multipart.body.slice(-endMarker.length).toString(), endMarker.toString());
+
+    // Missing/invalid env configuration is reported without exposing the URL.
+    const savedCheatUrl = process.env.CHEAT_WEBHOOK_URL;
+    delete process.env.CHEAT_WEBHOOK_URL;
+    assert.strictEqual(rules.hasCheatWebhook(), false);
+    assert.strictEqual(rules.describeCheatWebhook().configured, false);
+    const missing = await rules.postCheatWebhook(prepared);
+    assert.strictEqual(missing.configured, false);
+    assert.strictEqual(missing.posted, false);
+
+    process.env.CHEAT_WEBHOOK_URL = 'https://discord.com/api/webhooks/123456789012345678/SuperSecretTokenValue';
+    assert.strictEqual(rules.hasCheatWebhook(), true);
+    const cheatInfo = rules.describeCheatWebhook();
+    assert.strictEqual(cheatInfo.configured, true);
+    assert.strictEqual(cheatInfo.valid, true);
+    assert.strictEqual(JSON.stringify(cheatInfo).includes('SuperSecretTokenValue'), false, 'token is masked');
+    assert.strictEqual(cheatInfo.masked.includes('123456789012345678'), true);
+
+    const originalFetch = global.fetch;
+    let captured = null;
+    global.fetch = async (url, options) => {
+      captured = { url, options };
+      return new Response(null, { status: 204 });
+    };
+    try {
+      const posted = await rules.postCheatWebhook(prepared, process.env.CHEAT_WEBHOOK_URL);
+      assert.strictEqual(posted.posted, true);
+      assert.strictEqual(posted.content, '@admin Do you guys think this is cheating?');
+      assert.strictEqual(posted.filename, prepared.filename);
+      assert.strictEqual(captured.options.method, 'POST');
+      assert.ok(captured.options.headers['Content-Type'].startsWith('multipart/form-data; boundary='));
+      assert.ok(Buffer.isBuffer(captured.options.body));
+      assert.ok(captured.options.body.includes(fakeGif));
+      assert.ok(captured.options.body.includes(Buffer.from('@admin Do you guys think this is cheating?')));
+    } finally {
+      global.fetch = originalFetch;
+      if (savedCheatUrl === undefined) delete process.env.CHEAT_WEBHOOK_URL;
+      else process.env.CHEAT_WEBHOOK_URL = savedCheatUrl;
+    }
+  }
+
   const running = await gorillaTagRunning();
   assert.strictEqual(typeof running, 'boolean');
 
-  console.log('PASS  helper game-control, command-state, rules, bans and webhook checks');
+  console.log('PASS  helper game-control, command-state, rules, bans, clips and webhook checks');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

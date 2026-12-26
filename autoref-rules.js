@@ -11,6 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const league = require('./league');
 
 const DISCORD_API = 'https://discord.com/api/v10';
@@ -39,6 +40,9 @@ const BAN_REASONS = [
 ];
 
 const WEBHOOK_URL_RE = /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+(?:\?.*)?$/i;
+const CHEAT_WEBHOOK_CONTENT = '@admin Do you guys think this is cheating?';
+const CHEAT_CLIP_MAX_BYTES = 8 * 1024 * 1024;
+const CHEAT_CONTENT_TYPES = { 'video/mp4': 'mp4', 'image/gif': 'gif' };
 
 let guildCache = { at: 0, data: null, error: '' };
 let channelCache = { at: 0, id: '' };
@@ -936,8 +940,215 @@ async function postMatchWebhook(report, overrideUrl) {
   }
 }
 
+// ---------------------------------------------------------------- cheating clip webhook
+
+function getCheatWebhookUrl() {
+  return envValue('CHEAT_WEBHOOK_URL');
+}
+
+function describeCheatWebhook() {
+  const url = getCheatWebhookUrl();
+  return {
+    configured: Boolean(url),
+    valid: url ? isValidWebhookUrl(url) : false,
+    source: url ? 'env' : 'none',
+    masked: url ? maskWebhookUrl(url) : 'not set',
+  };
+}
+
+function hasCheatWebhook() {
+  return Boolean(getCheatWebhookUrl());
+}
+
+function clipError(message, status = 400) {
+  return Object.assign(new Error(message), { status });
+}
+
+function clipSlug(value, maxLength = 24) {
+  const slug = String(value || '')
+    .replace(/[^A-Za-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, maxLength);
+  return slug || 'clip';
+}
+
+function sanitizeClipMetadata(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const reasons = Array.isArray(src.reasons)
+    ? src.reasons.map((reason) => cleanText(reason, 40)).filter(Boolean).slice(0, 8)
+    : [];
+  if (!reasons.length) reasons.push('cheating');
+  const num = (value, fallback, max) => {
+    const n = Number(value);
+    return Number.isFinite(n) && n >= 0 ? Math.min(n, max) : fallback;
+  };
+  return {
+    player: cleanText(src.player, 80) || 'Unknown Player',
+    reasons,
+    detail: cleanText(src.detail, 300),
+    team1: cleanText(src.team1, 80),
+    team2: cleanText(src.team2, 80),
+    roomCode: cleanText(src.roomCode, 40),
+    recordedAt: cleanText(src.recordedAt, 40),
+    durationSeconds: num(src.durationSeconds, 0, 120),
+    fps: Math.round(num(src.fps, 0, 60)),
+    width: Math.round(num(src.width, 0, 1920)),
+    height: Math.round(num(src.height, 0, 1080)),
+    frameFormat: cleanText(src.frameFormat, 20),
+    encoder: cleanText(src.encoder, 20),
+  };
+}
+
+function deriveClipFilename(metadata, ext) {
+  const reason = clipSlug(metadata && metadata.reasons ? metadata.reasons[0] : 'cheating', 24);
+  const player = clipSlug(metadata ? metadata.player : 'player', 24);
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  return `cheat-${reason}-${player}-${stamp}.${ext}`;
+}
+
+function isSafeClipFilename(filename, ext) {
+  const text = String(filename || '');
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(text)) return false;
+  if (text.includes('..')) return false;
+  return text.toLowerCase().endsWith(`.${ext}`);
+}
+
+function decodeClipBase64(value) {
+  if (typeof value !== 'string' || !value.trim())
+    throw clipError('Missing cheat clip data.');
+  const text = value.trim();
+  if (text.length > Math.ceil(CHEAT_CLIP_MAX_BYTES / 3) * 4 + 8)
+    throw clipError('Cheat clip is too large.', 413);
+  if ((text.length % 4) !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(text))
+    throw clipError('Cheat clip is not valid base64.');
+  const buffer = Buffer.from(text, 'base64');
+  if (!buffer.length)
+    throw clipError('Cheat clip is empty.');
+  if (buffer.length > CHEAT_CLIP_MAX_BYTES)
+    throw clipError('Cheat clip is too large.', 413);
+  return buffer;
+}
+
+/** Validates an agent cheat-clip upload and returns the decoded binary + safe metadata. */
+function prepareCheatClipPayload(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    throw clipError('Send a cheat clip object.');
+  const contentType = cleanText(body.contentType, 40).toLowerCase();
+  const ext = CHEAT_CONTENT_TYPES[contentType];
+  if (!ext)
+    throw clipError('Unsupported cheat clip type. Use video/mp4 or image/gif.');
+  const clipBuffer = decodeClipBase64(body.clipBase64);
+  const metadata = sanitizeClipMetadata(body.metadata);
+  const requested = String(body.filename || '').trim();
+  const filename = isSafeClipFilename(requested, ext)
+    ? requested
+    : deriveClipFilename(metadata, ext);
+  return { clipBuffer, filename, contentType, metadata };
+}
+
+function buildCheatWebhookPayload({ filename }) {
+  return {
+    content: CHEAT_WEBHOOK_CONTENT,
+    allowed_mentions: { parse: [] },
+    attachments: [{ id: 0, filename }],
+  };
+}
+
+/** Builds the multipart/form-data request Discord webhooks expect for one file + payload_json. */
+function buildCheatWebhookMultipart({ filename, contentType, clipBuffer, boundary }) {
+  const ext = CHEAT_CONTENT_TYPES[contentType];
+  if (!ext) throw clipError('Unsupported cheating clip content type.');
+  if (!isSafeClipFilename(filename, ext)) throw clipError('Invalid cheating clip filename.');
+  if (!Buffer.isBuffer(clipBuffer) || !clipBuffer.length) throw clipError('Missing cheating clip data.');
+  if (clipBuffer.length > CHEAT_CLIP_MAX_BYTES) throw clipError('Cheating clip is too large.', 413);
+
+  const chosenBoundary = boundary || `----AutoRef${crypto.randomBytes(12).toString('hex')}`;
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(chosenBoundary))
+    throw clipError('Invalid multipart boundary.');
+
+  const payloadJson = JSON.stringify(buildCheatWebhookPayload({ filename }));
+  const header = Buffer.from(
+    `--${chosenBoundary}\r\n` +
+    'Content-Disposition: form-data; name="payload_json"\r\n' +
+    'Content-Type: application/json; charset=utf-8\r\n\r\n' +
+    payloadJson + '\r\n' +
+    `--${chosenBoundary}\r\n` +
+    `Content-Disposition: form-data; name="files[0]"; filename="${filename}"\r\n` +
+    `Content-Type: ${contentType}\r\n\r\n`,
+    'utf8',
+  );
+  const tail = Buffer.from(`\r\n--${chosenBoundary}--\r\n`, 'utf8');
+  return {
+    body: Buffer.concat([header, clipBuffer, tail]),
+    contentType: `multipart/form-data; boundary=${chosenBoundary}`,
+    boundary: chosenBoundary,
+    payloadJson,
+  };
+}
+
+async function postCheatWebhook(prepared, overrideUrl) {
+  const url = String(overrideUrl || getCheatWebhookUrl() || '').trim();
+  if (!url) {
+    return { configured: false, posted: false, error: 'No cheating webhook is configured (set CHEAT_WEBHOOK_URL).' };
+  }
+  if (!isValidWebhookUrl(url)) {
+    return { configured: true, posted: false, error: 'The configured cheating webhook URL is invalid.' };
+  }
+
+  let multipart;
+  try {
+    multipart = buildCheatWebhookMultipart(prepared);
+  } catch (err) {
+    return {
+      configured: true,
+      posted: false,
+      error: (err && err.message) || 'Invalid cheating clip payload.',
+      filename: prepared && prepared.filename,
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': multipart.contentType },
+      body: multipart.body,
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!response.ok) {
+      const text = (await response.text().catch(() => '')).slice(0, 200);
+      throw new Error(`webhook HTTP ${response.status}${text ? `: ${text}` : ''}`);
+    }
+    console.log(`[cheat] Posted cheating clip ${prepared.filename} ` +
+      `(${prepared.clipBuffer.length} bytes): ${CHEAT_WEBHOOK_CONTENT}`);
+    return {
+      configured: true,
+      posted: true,
+      filename: prepared.filename,
+      bytes: prepared.clipBuffer.length,
+      contentType: prepared.contentType,
+      content: CHEAT_WEBHOOK_CONTENT,
+    };
+  } catch (err) {
+    clearTimeout(timer);
+    const message = err && err.name === 'AbortError'
+      ? 'cheat webhook request timed out'
+      : ((err && err.message) || String(err));
+    console.warn('[cheat] Could not post cheating clip:', message);
+    return {
+      configured: true,
+      posted: false,
+      filename: prepared && prepared.filename,
+      error: message,
+    };
+  }
+}
+
 module.exports = {
   BAN_REASONS,
+  CHEAT_WEBHOOK_CONTENT,
   normalizeKey,
   normalizeMatchType,
   memberAliases,
@@ -965,4 +1176,12 @@ module.exports = {
   formatMatchWebhook,
   buildWebhookPayload,
   postMatchWebhook,
+  getCheatWebhookUrl,
+  describeCheatWebhook,
+  hasCheatWebhook,
+  sanitizeClipMetadata,
+  prepareCheatClipPayload,
+  buildCheatWebhookPayload,
+  buildCheatWebhookMultipart,
+  postCheatWebhook,
 };

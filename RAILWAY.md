@@ -20,6 +20,7 @@ Set these Railway variables:
 
 ## Roster, bans and the match result webhook
 
+- `CHEAT_WEBHOOK_URL` - optional Discord webhook URL for automatic cheating evidence clips (server-side only; never returned by the API or health check). When set, AutoRef posts the clip with the exact message `@admin Do you guys think this is cheating?`.
 - `MATCH_WEBHOOK_URL` - optional Discord webhook URL for completed match results. Can also be set in Discord with `/autoref webhook url:<url>`.
 - `SCRIM_CHANNEL_ID` - optional channel ID for the new-room notice; defaults to the guild's `#scrims` channel.
 - `AUTOREF_BANS_FILE` / `AUTOREF_SETTINGS_FILE` - optional paths for `data/autoref-bans.json` and `data/autoref-settings.json`.
@@ -51,6 +52,13 @@ The same Railway service also serves the MMM League website API:
 - `GET /autoref/rules?team1=...&team2=...&caster=0|1` - roster + ban rules for the AutoRef plugin (agent auth)
 - `POST /autoref/room-switch` - new `MMM...` room notice: DMs matched players and posts to the scrim channel (agent auth)
 - `POST /autoref/match-report` - also posts the completed result to the configured match webhook
+- `POST /autoref/cheat-clip` - receives an encoded cheating clip from the local agent (base64 MP4/GIF + metadata, max 12 MB body), validates it and posts `@admin Do you guys think this is cheating?` with the clip attachment to `CHEAT_WEBHOOK_URL` (agent auth)
+
+### Automatic cheating detection and clips
+
+The AutoRef plugin watches remote rigs at ~10 Hz (`[Cheat] DetectCheating = true`, `CooldownSeconds = 60`) and raises a conservative finding for sustained impossible movement: under-map, flying, repeated large teleports, impossible horizontal speed, impossible upward launch, stretched arms or abnormal scale. Every rule requires a grace period plus sustained violation so normal sliding, crouch jumps, low-Hz jumps and platform movement are not flagged.
+
+When a finding fires, the plugin records a short 384x216 clip at 5 fps using an offscreen camera aimed at the suspect (the hidden local camera is not used), quantizes frames to RGB332 palette indices and writes a pending JSON file to `%TEMP%\AutoRefCheatClips`. Pending clips retry until uploaded and are capped at 12 files. The plugin POSTs the JSON to the local agent at `http://127.0.0.1:38471/autoref/cheat-clip`; the agent encodes it to H.264 MP4 when FFmpeg is available (`FFMPEG_PATH` or `ffmpeg` on `PATH`) and otherwise to an animated GIF89a with the built-in encoder, then forwards the encoded clip to the cloud with `Authorization: Bearer <AGENT_TOKEN>`. The cloud never returns the cheating webhook URL in API responses; `/health` only reports `cheatWebhookConfigured`.
 League data comes from `data/league.json` (Season X, 28 teams, standings, bracket, champions, plus the retired team list used to derive retired captains' team history). The Discord bot reads the same file for `/autoref league` and the season rules line in `/autoref code`.
 
 ### Player stats sync
@@ -89,7 +97,7 @@ Report shape:
 ```json
 {
   "source": "AutoRef",
-  "pluginVersion": "3.10.0",
+  "pluginVersion": "3.13.0",
   "matchId": "20261225T001500000Z-ABCD-a1b2c3",
   "roomCode": "ABCD",
   "team1": "Freaks",
@@ -158,6 +166,7 @@ Railway can healthcheck `GET /`. Approve the generated public domain and use it 
 Copy this folder to the PC, or at least:
 
 - `agent.js`
+- `clip-encode.js`
 - `game-control.js`
 - `command-state.js`
 - `package.json`

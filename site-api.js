@@ -17,6 +17,8 @@ const DISCORD_API = 'https://discord.com/api/v10';
 const DISCORD_CLIENT_ID = (process.env.DISCORD_CLIENT_ID || '1578572263429505185').trim();
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 256 * 1024;
+// MP4/GIF clip encoded as base64 plus metadata: an 8 MB clip is ~10.7 MB of base64.
+const CHEAT_CLIP_BODY_BYTES = 12 * 1024 * 1024;
 const STATS_FILE = (process.env.PLAYER_STATS_FILE || path.join(__dirname, 'data', 'player-stats.json')).trim();
 // CORS: the API uses bearer tokens (never cookies), so any site origin can call
 // it safely. Reflecting the caller's origin keeps https://mmmleague.org, the
@@ -319,13 +321,13 @@ function sendJson(res, status, payload, req) {
   res.end(body);
 }
 
-function readBody(req) {
+function readBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         reject(Object.assign(new Error('Request body too large.'), { status: 413 }));
         req.destroy();
         return;
@@ -742,6 +744,7 @@ async function handleSiteApi(req, res, deps) {
       statsUpdatedAt: statsUpdatedAt || null,
       league: summary ? { season: summary.season, teams: summary.teamCount, updatedAt: summary.updatedAt } : null,
       webhookConfigured: autorefRules.hasMatchWebhook(),
+      cheatWebhookConfigured: autorefRules.hasCheatWebhook(),
       bansCount: autorefRules.listBans().length,
     }, req);
     return true;
@@ -1065,6 +1068,40 @@ async function handleSiteApi(req, res, deps) {
     } catch (err) {
       sendJson(res, 500, { error: err && err.message ? err.message : 'Could not build roster rules.' }, req);
     }
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/autoref/cheat-clip') {
+    if (!adminAuthorized(req)) {
+      sendJson(res, 401, { error: 'Auto Ref agent token required.' }, req);
+      return true;
+    }
+    let body;
+    try { body = await readBody(req, CHEAT_CLIP_BODY_BYTES); }
+    catch (err) { sendJson(res, err.status || 400, { error: err.message }, req); return true; }
+    let prepared;
+    try {
+      prepared = autorefRules.prepareCheatClipPayload(body);
+    } catch (err) {
+      sendJson(res, (err && err.status) || 400, { error: (err && err.message) || 'Invalid cheat clip.' }, req);
+      return true;
+    }
+    const hook = await autorefRules.postCheatWebhook(prepared);
+    if (!hook.configured) {
+      sendJson(res, 503, { ok: false, posted: false, configured: false, error: hook.error }, req);
+      return true;
+    }
+    if (!hook.posted) {
+      sendJson(res, 502, { ok: false, posted: false, configured: true, error: hook.error || 'Cheat webhook failed.' }, req);
+      return true;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      posted: true,
+      filename: hook.filename,
+      bytes: hook.bytes,
+      contentType: hook.contentType,
+    }, req);
     return true;
   }
 

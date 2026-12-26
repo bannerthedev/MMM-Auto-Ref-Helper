@@ -199,7 +199,7 @@ try {
         $InstallDir = Join-Path $env:LOCALAPPDATA 'MMM Auto Ref Helper'
     }
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    foreach ($file in @('agent.js', 'game-control.js', 'command-state.js', 'package.json', 'package-lock.json')) {
+    foreach ($file in @('agent.js', 'clip-encode.js', 'game-control.js', 'command-state.js', 'package.json', 'package-lock.json')) {
         $src = Join-Path $sourceHelper $file
         if (-not (Test-Path $src)) { Stop-Setup ("Missing helper file: " + $file) }
         Copy-Item -Path $src -Destination (Join-Path $InstallDir $file) -Force
