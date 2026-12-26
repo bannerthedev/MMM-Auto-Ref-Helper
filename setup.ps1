@@ -240,13 +240,47 @@ try {
         } while ((Test-Placeholder $railwayValue) -or -not ($railwayValue -match '^https?://'))
         $config['RAILWAY_URL'] = $railwayValue
     }
-    if (Test-Placeholder $tokenValue) {
-        if ($NoPause) { Stop-Setup 'AGENT_TOKEN is not set. Pass -AgentToken.' }
+
+    function Get-AgentTokenHttpStatus([string]$Url, [string]$Token) {
+        $base = ([string]$Url).Trim().TrimEnd('/')
+        try {
+            $response = Invoke-WebRequest -Uri ($base + '/agent/command?game=0&mod=0') -Headers @{ Authorization = ('Bearer ' + $Token) } -UseBasicParsing -TimeoutSec 15
+            return [int]$response.StatusCode
+        } catch {
+            $resp = $_.Exception.Response
+            if ($resp) {
+                try { return [int]$resp.StatusCode } catch { }
+            }
+            return 0
+        }
+    }
+
+    function Read-ValidAgentToken([string]$Url) {
         do {
             $entered = Read-Host 'AGENT_TOKEN (same value as on Railway)'
-            $tokenValue = ([string]$entered).Trim()
-        } while ((Test-Placeholder $tokenValue) -or ($tokenValue.Length -lt 8))
+            $candidate = ([string]$entered).Trim()
+            if ((Test-Placeholder $candidate) -or ($candidate.Length -lt 8)) { continue }
+            $status = Get-AgentTokenHttpStatus $Url $candidate
+            if ($status -eq 401 -or $status -eq 403) {
+                Write-Host '    The cloud bot rejected that AGENT_TOKEN. Check Railway and try again.' -ForegroundColor Yellow
+                continue
+            }
+            return $candidate
+        } while ($true)
+    }
+
+    if (Test-Placeholder $tokenValue) {
+        if ($NoPause) { Stop-Setup 'AGENT_TOKEN is not set. Pass -AgentToken.' }
+        $tokenValue = Read-ValidAgentToken $railwayValue
         $config['AGENT_TOKEN'] = $tokenValue
+    } else {
+        $savedStatus = Get-AgentTokenHttpStatus $railwayValue $tokenValue
+        if ($savedStatus -eq 401 -or $savedStatus -eq 403) {
+            if ($NoPause) { Stop-Setup 'AGENT_TOKEN was rejected by the cloud bot. Pass a valid -AgentToken.' }
+            Write-Host '    Saved AGENT_TOKEN was rejected by the cloud bot (it was probably rotated).' -ForegroundColor Yellow
+            $tokenValue = Read-ValidAgentToken $railwayValue
+            $config['AGENT_TOKEN'] = $tokenValue
+        }
     }
 
     function Test-Ffmpeg([string]$Exe) {
