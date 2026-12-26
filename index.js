@@ -189,6 +189,45 @@ function handleAgentHttp(req, res) {
     return;
   }
 
+  if (req.method === 'POST' && path === '/agent/diagnostic') {
+    if (!AGENT_TOKEN) {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('AGENT_TOKEN is not configured');
+      return;
+    }
+    if (!bearerMatches(req.headers.authorization)) {
+      res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Unauthorized');
+      return;
+    }
+    const chunks = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 160 * 1024) {
+        tooLarge = true;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (tooLarge) {
+        res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Diagnostic report is too large.');
+        return;
+      }
+      const text = Buffer.concat(chunks).toString('utf8').replace(/\r\n/g, '\n');
+      for (const line of text.split('\n')) console.log('[diag] ' + line);
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Diagnostic received.');
+    });
+    req.on('error', () => {
+      try { res.destroy(); } catch { }
+    });
+    return;
+  }
+
   if (req.method === 'GET' && path === '/') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(
