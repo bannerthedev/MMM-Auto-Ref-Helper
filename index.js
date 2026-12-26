@@ -464,17 +464,31 @@ client.on(Events.InteractionCreate, async (interaction) => {
         }
 
         const target = targetPlayers(style, caster);
-        setCommand(`JOIN:${code}:${target}:${team1}:${team2}:${caster === 'Yes' ? 1 : 0}:${matchType}`);
 
         const seasonInfo = league.seasonSummary();
         const seasonLine = seasonInfo
           ? `\n${seasonInfo.season} · ${seasonInfo.format} · first to ${seasonInfo.matchTarget} · ${seasonInfo.timeCap} round cap`
           : '';
         const activeNames = league.teamNames();
-        const unknown = [team1, team2].filter((name) => !league.hasTeam(name));
-        const rosterNote = activeNames.length && unknown.length
+        let unknown = activeNames.length ? [team1, team2].filter((name) => !league.hasTeam(name)) : [];
+        if (unknown.length) {
+          // Newly created Discord team roles are real teams even before data/league.json
+          // is updated. Force a fresh snapshot so a role created seconds ago is seen and
+          // the plugin's next /autoref/rules request also uses the new roster.
+          try {
+            const snapshot = await autorefRules.loadGuildSnapshot(true);
+            if (snapshot.ok) {
+              unknown = unknown.filter((name) => !autorefRules.hasExactTeamRole(snapshot.roles, name));
+            }
+          } catch (err) {
+            console.warn('[discord] Could not refresh Discord team roles:', err && err.message ? err.message : err);
+          }
+        }
+        const rosterNote = unknown.length
           ? `\n⚠️ Not on the active team list: **${unknown.join('**, **')}** — check \`/autoref league view:teams\`.`
           : '';
+
+        setCommand(`JOIN:${code}:${target}:${team1}:${team2}:${caster === 'Yes' ? 1 : 0}:${matchType}`);
 
         await interaction.reply(
           `🦍 **Auto Ref joining room \`${code}\`**\n` +

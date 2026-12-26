@@ -25,7 +25,7 @@ Set these Railway variables:
 - `SCRIM_CHANNEL_ID` - optional channel ID for the new-room notice; defaults to the guild's `#scrims` channel.
 - `AUTOREF_BANS_FILE` / `AUTOREF_SETTINGS_FILE` - optional paths for `data/autoref-bans.json` and `data/autoref-settings.json`.
 
-Bans are managed with `/autoref ban`, `/autoref unban` and `/autoref bans`. The AutoRef plugin reads the two teams' Discord role rosters plus the ban list through the agent; a banned or off-roster player is warned, then AutoRef creates a new `MMM...` room code and the helper DMs the matched players (never the removed player) and posts the new code in the scrim channel. Match types are selected on `/autoref code` (`Seeding` default or `Bracket`) and completed matches post:
+Bans are managed with `/autoref ban`, `/autoref unban` and `/autoref bans`. A team name that matches a live Discord role is accepted as a real team by `/autoref code` even if it is not in `data/league.json` yet (the active-team warning only appears when neither matches). The AutoRef plugin reads the two teams' Discord role rosters plus the ban list through the agent; a banned or off-roster player is warned, then AutoRef creates a new `MMM...` room code and the helper DMs the matched players (never the removed player) and posts the new code in the scrim channel. Match types are selected on `/autoref code` (`Seeding` default or `Bracket`) and completed matches post:
 
 ```
 **Bracket Match**

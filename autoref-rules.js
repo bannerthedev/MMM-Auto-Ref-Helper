@@ -305,6 +305,23 @@ function findTeamRole(roles, teamName, leagueData) {
   return best;
 }
 
+/**
+ * Exact team-role check used by /autoref code for teams that are not in the static
+ * league list yet (for example a freshly created Discord team role). Managed roles
+ * and @everyone never count as teams, and matching is exact after normalisation so
+ * test names cannot fuzzy-match unrelated roles.
+ */
+function hasExactTeamRole(roles, teamName) {
+  const key = normalizeKey(teamName);
+  if (!key) return false;
+  for (const role of Array.isArray(roles) ? roles : []) {
+    if (!role || role.managed) continue;
+    if (String(role.name || '').trim() === '@everyone') continue;
+    if (normalizeKey(role.name) === key) return true;
+  }
+  return false;
+}
+
 function roleMemberKeySet(role, members) {
   const keys = new Set();
   if (!role) return keys;
@@ -1154,6 +1171,7 @@ module.exports = {
   memberAliases,
   memberKeys,
   findTeamRole,
+  hasExactTeamRole,
   buildRulesDocument,
   getRulesDocument,
   loadGuildSnapshot,

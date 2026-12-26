@@ -118,6 +118,31 @@ const rules = require('./autoref-rules');
   assert.ok(!missingRole.text.includes('ROSTER\t1\t'));
   assert.ok(missingRole.text.includes('ROSTER\t2\tbob'));
 
+  // Teams created as Discord roles are real teams even before league.json lists them.
+  assert.strictEqual(rules.hasExactTeamRole(roles, 'pure'), true);
+  assert.strictEqual(rules.hasExactTeamRole(roles, 'FATE'), true);
+  assert.strictEqual(rules.hasExactTeamRole(roles, 'Party Hat Pirates'), true);
+  assert.strictEqual(rules.hasExactTeamRole(roles, 'FAT'), false, 'no fuzzy match');
+  assert.strictEqual(rules.hasExactTeamRole(roles, 'Team'), false);
+  assert.strictEqual(rules.hasExactTeamRole([{ id: 'r7', name: 'Moderation Bot', managed: true }], 'Moderation Bot'), false);
+  const newTeams = [
+    { id: 't1', name: 'TEST' },
+    { id: 't2', name: 'TEST1' },
+  ];
+  const newTeamMembers = [
+    { id: '200001', username: 'alpha', globalName: '', nick: '', roles: ['t1'], bot: false },
+    { id: '200002', username: 'beta', globalName: '', nick: '', roles: ['t2'], bot: false },
+  ];
+  assert.strictEqual(rules.hasExactTeamRole(newTeams, 'test1'), true);
+  const newTeamDoc = rules.buildRulesDocument({
+    team1: 'TEST', team2: 'TEST1', caster: false,
+    roles: newTeams, members: newTeamMembers, bans: [], leagueData,
+  });
+  assert.strictEqual(newTeamDoc.role1Missing, false);
+  assert.strictEqual(newTeamDoc.role2Missing, false);
+  assert.ok(newTeamDoc.text.includes('ROSTER\t1\talpha'));
+  assert.ok(newTeamDoc.text.includes('ROSTER\t2\tbeta'));
+
   // Ban member matching.
   const exactCandidates = rules.findMemberCandidates('john', members);
   assert.strictEqual(rules.pickBestCandidate(exactCandidates).id, '100001');
