@@ -42,7 +42,7 @@ const BAN_REASONS = [
 const WEBHOOK_URL_RE = /^https:\/\/(?:(?:canary|ptb)\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+(?:\?.*)?$/i;
 const CHEAT_WEBHOOK_CONTENT = '@admin Do you guys think this is cheating?';
 const CHEAT_CLIP_MAX_BYTES = 8 * 1024 * 1024;
-const CHEAT_CONTENT_TYPES = { 'video/mp4': 'mp4', 'image/gif': 'gif' };
+const CHEAT_CONTENT_TYPES = { 'video/mp4': 'mp4' };
 
 let guildCache = { at: 0, data: null, error: '' };
 let channelCache = { at: 0, id: '' };
@@ -1036,7 +1036,7 @@ function prepareCheatClipPayload(body) {
   const contentType = cleanText(body.contentType, 40).toLowerCase();
   const ext = CHEAT_CONTENT_TYPES[contentType];
   if (!ext)
-    throw clipError('Unsupported cheat clip type. Use video/mp4 or image/gif.');
+    throw clipError('Unsupported cheat clip type. Use video/mp4.');
   const clipBuffer = decodeClipBase64(body.clipBase64);
   const metadata = sanitizeClipMetadata(body.metadata);
   const requested = String(body.filename || '').trim();

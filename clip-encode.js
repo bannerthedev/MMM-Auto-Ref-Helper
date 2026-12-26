@@ -195,6 +195,13 @@ function findFfmpeg() {
     return ffmpegCache.path;
   }
 
+  // setup.ps1 installs a private copy next to agent.js; prefer it even if .env is missing.
+  const local = path.join(__dirname, 'ffmpeg', 'bin', 'ffmpeg.exe');
+  if (fs.existsSync(local)) {
+    ffmpegCache.path = local;
+    return ffmpegCache.path;
+  }
+
   try {
     const probe = spawnSync('ffmpeg', ['-version'], {
       stdio: 'ignore',
@@ -287,22 +294,35 @@ function encodeMp4(frames, width, height, fps, ffmpegPath) {
 }
 
 /**
- * Encodes frames to MP4 when FFmpeg is available, otherwise (or if FFmpeg fails)
- * falls back to the built-in animated GIF encoder. Always resolves to a clip.
+ * Encodes frames to H.264 MP4 with FFmpeg. GIF encoding is only used when a
+ * caller explicitly passes { allowGif: true }; the AutoRef agent never does,
+ * so clips are never uploaded as animated GIFs.
  */
 async function encodeClip(frames, width, height, fps, options = {}) {
   validateFrames(frames, width, height);
+  const allowGif = options.allowGif === true;
   const ffmpeg = options.forceGif ? '' : (options.ffmpegPath || findFfmpeg());
-  if (ffmpeg) {
-    try {
-      const mp4 = await encodeMp4(frames, width, height, fps, ffmpeg);
-      if (mp4 && mp4.length > 100) {
-        return { buffer: mp4, ext: 'mp4', contentType: 'video/mp4', encoder: 'ffmpeg' };
-      }
-    } catch (err) {
-      console.warn('[clip] FFmpeg failed, falling back to GIF:', err && err.message ? err.message : err);
+  if (!ffmpeg) {
+    if (allowGif) {
+      return {
+        buffer: encodeGif(frames, width, height, fps),
+        ext: 'gif',
+        contentType: 'image/gif',
+        encoder: 'gif',
+      };
     }
+    throw new Error('FFmpeg is required to encode MP4 cheat clips.');
   }
+  try {
+    const mp4 = await encodeMp4(frames, width, height, fps, ffmpeg);
+    if (mp4 && mp4.length > 100) {
+      return { buffer: mp4, ext: 'mp4', contentType: 'video/mp4', encoder: 'ffmpeg' };
+    }
+  } catch (err) {
+    console.warn('[clip] FFmpeg MP4 encoding failed:', err && err.message ? err.message : err);
+    if (!allowGif) throw err;
+  }
+  if (!allowGif) throw new Error('FFmpeg did not produce an MP4 cheat clip.');
   return {
     buffer: encodeGif(frames, width, height, fps),
     ext: 'gif',

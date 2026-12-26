@@ -52,13 +52,13 @@ The same Railway service also serves the MMM League website API:
 - `GET /autoref/rules?team1=...&team2=...&caster=0|1` - roster + ban rules for the AutoRef plugin (agent auth)
 - `POST /autoref/room-switch` - new `MMM...` room notice: DMs matched players and posts to the scrim channel (agent auth)
 - `POST /autoref/match-report` - also posts the completed result to the configured match webhook
-- `POST /autoref/cheat-clip` - receives an encoded cheating clip from the local agent (base64 MP4/GIF + metadata, max 12 MB body), validates it and posts `@admin Do you guys think this is cheating?` with the clip attachment to `CHEAT_WEBHOOK_URL` (agent auth)
+- `POST /autoref/cheat-clip` - receives an encoded cheating clip from the local agent (base64 MP4 + metadata, max 12 MB body; GIF uploads are rejected), validates it and posts `@admin Do you guys think this is cheating?` with the clip attachment to `CHEAT_WEBHOOK_URL` (agent auth)
 
 ### Automatic cheating detection and clips
 
 The AutoRef plugin watches remote rigs at ~10 Hz (`[Cheat] DetectCheating = true`, `CooldownSeconds = 60`) and raises a conservative finding for sustained impossible movement: under-map, flying, repeated large teleports, impossible horizontal speed, impossible upward launch, stretched arms or abnormal scale. Every rule requires a grace period plus sustained violation so normal sliding, crouch jumps, low-Hz jumps and platform movement are not flagged.
 
-When a finding fires, the plugin records a short 384x216 clip at 5 fps using an offscreen camera aimed at the suspect (the hidden local camera is not used), quantizes frames to RGB332 palette indices and writes a pending JSON file to `%TEMP%\AutoRefCheatClips`. Pending clips retry until uploaded and are capped at 12 files. The plugin POSTs the JSON to the local agent at `http://127.0.0.1:38471/autoref/cheat-clip`; the agent encodes it to H.264 MP4 when FFmpeg is available (`FFMPEG_PATH` or `ffmpeg` on `PATH`) and otherwise to an animated GIF89a with the built-in encoder, then forwards the encoded clip to the cloud with `Authorization: Bearer <AGENT_TOKEN>`. The cloud never returns the cheating webhook URL in API responses; `/health` only reports `cheatWebhookConfigured`.
+When a finding fires, the plugin records a short 384x216 clip at 5 fps using an offscreen camera aimed at the suspect (the hidden local camera is not used), quantizes frames to RGB332 palette indices and writes a pending JSON file to `%TEMP%\AutoRefCheatClips`. Pending clips retry until uploaded and are capped at 12 files. The plugin POSTs the JSON to the local agent at `http://127.0.0.1:38471/autoref/cheat-clip`; the agent encodes it to H.264 MP4 with FFmpeg (`FFMPEG_PATH`, setup's private `ffmpeg\bin\ffmpeg.exe`, or `ffmpeg` on `PATH`) and forwards the encoded clip to the cloud with `Authorization: Bearer <AGENT_TOKEN>`. **MP4 is required:** there is no animated GIF fallback, and the cloud rejects GIF uploads. If FFmpeg is missing the agent returns HTTP 503 and the plugin keeps the clip pending instead of sending a GIF. `setup.ps1` downloads FFmpeg essentials into the helper folder, writes `FFMPEG_PATH` to `.env`, and restarts the helper. The cloud never returns the cheating webhook URL in API responses; `/health` only reports `cheatWebhookConfigured`.
 League data comes from `data/league.json` (Season X, 28 teams, standings, bracket, champions, plus the retired team list used to derive retired captains' team history). The Discord bot reads the same file for `/autoref league` and the season rules line in `/autoref code`.
 
 ### Player stats sync
@@ -178,7 +178,10 @@ Run `npm ci` once in the folder. Create `.env` on the PC with:
 RAILWAY_URL=https://your-service.up.railway.app
 AGENT_TOKEN=the-same-token-as-railway
 LOCAL_PORT=38471
+FFMPEG_PATH=C:/path/to/ffmpeg/bin/ffmpeg.exe
 ```
+
+`setup.ps1` / `Setup.bat` installs FFmpeg automatically and fills in `FFMPEG_PATH`; run it again after updating the host files so the helper restarts with the new FFmpeg path. Cheating clips are only uploaded as MP4.
 
 Start it:
 

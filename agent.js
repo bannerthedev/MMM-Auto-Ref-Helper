@@ -256,9 +256,18 @@ async function forwardCheatClip(req, res) {
   try {
     encoded = await clipEncode.encodeClip(clip.frames, clip.width, clip.height, clip.fps);
   } catch (err) {
-    console.warn('[agent] Could not encode cheat clip:', err && err.message ? err.message : err);
-    res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ error: 'Could not encode cheat clip.' }));
+    const message = err && err.message ? err.message : String(err);
+    console.warn('[agent] Could not encode cheat clip as MP4:', message);
+    const missingFfmpeg = /FFmpeg is required/i.test(message);
+    res.writeHead(missingFfmpeg ? 503 : 500, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(JSON.stringify({
+      error: missingFfmpeg
+        ? 'FFmpeg is not installed on the host; MP4 clip not uploaded.'
+        : 'Could not encode cheat clip as MP4.',
+    }));
     return;
   }
 
@@ -565,7 +574,7 @@ server.listen(PORT, HOST, () => {
   const ffmpeg = clipEncode.findFfmpeg();
   console.log(`[agent] Serving plugin at http://${HOST}:${PORT}/command`);
   console.log(`[agent] Polling cloud bot at ${BOT_URL}/agent/command`);
-  console.log(`[agent] Cheat clips: ${ffmpeg ? 'MP4 via FFmpeg' : 'animated GIF fallback (set FFMPEG_PATH for MP4)'}`);
+  console.log(`[agent] Cheat clips: ${ffmpeg ? 'MP4 via FFmpeg' : 'FFmpeg MISSING - MP4 clips cannot be sent; run setup to install FFmpeg'}`);
 });
 
 let polling = false;

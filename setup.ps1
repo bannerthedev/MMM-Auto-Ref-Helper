@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 <#
   MMM Auto Ref - one-shot host PC setup.
-  Installs Node.js LTS, BepInEx 5.4.23.4, AutoRef.dll, and the local helper,
+  Installs Node.js LTS, BepInEx 5.4.23.4, AutoRef.dll, FFmpeg and the local helper,
   then starts the helper hidden and registers it to start with Windows.
 #>
 [CmdletBinding()]
@@ -249,10 +249,59 @@ try {
         $config['AGENT_TOKEN'] = $tokenValue
     }
 
+    function Test-Ffmpeg([string]$Exe) {
+        if ([string]::IsNullOrWhiteSpace($Exe) -or -not (Test-Path -LiteralPath $Exe)) { return $false }
+        try {
+            $versionOutput = & $Exe -version 2>$null
+            if ($LASTEXITCODE -eq 0 -and (($versionOutput -join "`n") -match 'ffmpeg version')) { return $true }
+        } catch { }
+        return $false
+    }
+
+    function Get-FfmpegExe {
+        $configured = [string]$config['FFMPEG_PATH']
+        if ($configured -and (Test-Ffmpeg $configured)) { return $configured }
+        $localFfmpeg = Join-Path $InstallDir 'ffmpeg\bin\ffmpeg.exe'
+        if (Test-Ffmpeg $localFfmpeg) { return $localFfmpeg }
+        $command = Get-Command 'ffmpeg.exe' -ErrorAction SilentlyContinue
+        if ($command -and $command.Source -and (Test-Ffmpeg $command.Source)) { return $command.Source }
+        return $null
+    }
+
+    Write-Step 'Checking FFmpeg (required for MP4 cheating clips)...'
+    $ffmpegExe = Get-FfmpegExe
+    if (-not $ffmpegExe) {
+        Write-Step 'Installing FFmpeg...'
+        $ffmpegBin = Join-Path $InstallDir 'ffmpeg\bin'
+        New-Item -ItemType Directory -Path $ffmpegBin -Force | Out-Null
+        $ffmpegZip = Join-Path $env:TEMP 'ffmpeg-release-essentials.zip'
+        $ffmpegExtract = Join-Path $env:TEMP ('ffmpeg-' + [guid]::NewGuid().ToString('N'))
+        $ffmpegUrl = 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+        try {
+            Invoke-WebRequest -Uri $ffmpegUrl -OutFile $ffmpegZip -UseBasicParsing -TimeoutSec 600
+            Expand-Archive -Path $ffmpegZip -DestinationPath $ffmpegExtract -Force
+            $foundFfmpeg = Get-ChildItem -Path $ffmpegExtract -Recurse -Filter 'ffmpeg.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $foundFfmpeg) { throw 'ffmpeg.exe was not found in the downloaded archive' }
+            Copy-Item -Path $foundFfmpeg.FullName -Destination (Join-Path $ffmpegBin 'ffmpeg.exe') -Force
+        } catch {
+            Stop-Setup ('Could not install FFmpeg: ' + $_.Exception.Message)
+        } finally {
+            Remove-Item -Path $ffmpegZip -Force -ErrorAction SilentlyContinue
+            Remove-Item -Path $ffmpegExtract -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $ffmpegExe = Join-Path $ffmpegBin 'ffmpeg.exe'
+        if (-not (Test-Ffmpeg $ffmpegExe)) { Stop-Setup 'FFmpeg installed but could not run.' }
+        Write-Ok 'FFmpeg installed.'
+    } else {
+        Write-Ok ('FFmpeg found: ' + $ffmpegExe)
+    }
+    $config['FFMPEG_PATH'] = $ffmpegExe
+
     $envLines = @(
         ('RAILWAY_URL=' + $railwayValue),
         ('AGENT_TOKEN=' + $tokenValue),
-        ('LOCAL_PORT=' + $config['LOCAL_PORT'])
+        ('LOCAL_PORT=' + $config['LOCAL_PORT']),
+        ('FFMPEG_PATH="' + ([string]$config['FFMPEG_PATH']).Replace('"', '') + '"')
     )
     Set-Content -Path $envDst -Value $envLines -Encoding ASCII
     Write-Ok $envDst
@@ -289,16 +338,18 @@ sh.Run """$($nodeExe.Replace('"', '""'))"" ""agent.js""", 0, False
         $shortcut.Save()
         Write-Ok $shortcutPath
 
-        $alreadyRunning = $false
-        foreach ($proc in (Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue)) {
-            if ($proc.CommandLine -and $proc.CommandLine -match 'agent\.js') { $alreadyRunning = $true; break }
+        $runningHelpers = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object {
+            $_.CommandLine -and $_.CommandLine -match 'agent\.js'
+        })
+        if ($runningHelpers.Count -gt 0) {
+            foreach ($proc in $runningHelpers) {
+                Stop-Process -Id $proc.ProcessId -Force -ErrorAction SilentlyContinue
+            }
+            Start-Sleep -Milliseconds 800
+            Write-Ok 'Stopped old helper so it reloads the new files and FFmpeg path.'
         }
-        if (-not $alreadyRunning) {
-            Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + $vbsPath + '"') -WindowStyle Hidden
-            Write-Ok 'Helper started.'
-        } else {
-            Write-Ok 'Helper is already running.'
-        }
+        Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + $vbsPath + '"') -WindowStyle Hidden
+        Write-Ok 'Helper started.'
     }
 
     Write-Host ''

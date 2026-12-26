@@ -253,6 +253,13 @@ const rules = require('./autoref-rules');
     assert.throws(() => clipEncode.encodeGif([Buffer.alloc(4)], w, h, 5), /wrong size/);
     assert.throws(() => clipEncode.validateFrames([frameA], 17, 16), /dimensions/);
     assert.strictEqual(clipEncode.expandRgb332([frameA], w, h).length, w * h * 3);
+    // The agent must never fall back to GIF when FFmpeg is unavailable.
+    await assert.rejects(
+      () => clipEncode.encodeClip([frameA], w, h, 5, { forceGif: true }),
+      /FFmpeg is required/,
+    );
+    const explicitGif = await clipEncode.encodeClip([frameA], w, h, 5, { forceGif: true, allowGif: true });
+    assert.strictEqual(explicitGif.contentType, 'image/gif');
   }
 
   // ---------------------------------------------------------------- cheat webhook (agent auth)
@@ -260,24 +267,27 @@ const rules = require('./autoref-rules');
     const meta = rules.sanitizeClipMetadata({
       player: 'Cheater\nName', reasons: ['under_map', 'speed'], detail: 'y=-20m',
       team1: 'FATE', team2: 'Pure', roomCode: 'ABCD', recordedAt: '2026-12-25T00:00:00Z',
-      durationSeconds: 8, fps: 5, width: 384, height: 216, encoder: 'gif',
+      durationSeconds: 8, fps: 5, width: 384, height: 216, encoder: 'ffmpeg',
     });
     assert.strictEqual(meta.player, 'Cheater Name');
     assert.deepStrictEqual(meta.reasons, ['under_map', 'speed']);
 
-    const fakeGif = Buffer.from('GIF89a-测试-clip-bytes', 'utf8');
+    const fakeMp4 = Buffer.from('\x00\x00\x00\x18ftypmp42-clip-bytes', 'binary');
     const prepared = rules.prepareCheatClipPayload({
-      filename: '../evil.gif', contentType: 'image/gif',
-      clipBase64: fakeGif.toString('base64'), metadata: meta,
+      filename: '../evil.mp4', contentType: 'video/mp4',
+      clipBase64: fakeMp4.toString('base64'), metadata: meta,
     });
     assert.strictEqual(prepared.filename.includes('..'), false, 'unsafe filename replaced');
-    assert.ok(/^cheat-under-map-Cheater-Name-\d{8}T\d{6}Z\.gif$/.test(prepared.filename), prepared.filename);
-    assert.deepStrictEqual(prepared.clipBuffer, fakeGif);
+    assert.ok(/^cheat-under-map-Cheater-Name-\d{8}T\d{6}Z\.mp4$/.test(prepared.filename), prepared.filename);
+    assert.deepStrictEqual(prepared.clipBuffer, fakeMp4);
     assert.throws(() => rules.prepareCheatClipPayload({
-      contentType: 'image/gif', clipBase64: 'not base64!!',
+      contentType: 'video/mp4', clipBase64: 'not base64!!',
     }), /not valid base64/);
     assert.throws(() => rules.prepareCheatClipPayload({
-      contentType: 'application/octet-stream', clipBase64: fakeGif.toString('base64'),
+      contentType: 'image/gif', clipBase64: fakeMp4.toString('base64'),
+    }), /Unsupported cheat clip type/);
+    assert.throws(() => rules.prepareCheatClipPayload({
+      contentType: 'application/octet-stream', clipBase64: fakeMp4.toString('base64'),
     }), /Unsupported cheat clip type/);
 
     const multipart = rules.buildCheatWebhookMultipart({
@@ -289,7 +299,7 @@ const rules = require('./autoref-rules');
     assert.deepStrictEqual(payload.allowed_mentions, { parse: [] });
     assert.strictEqual(payload.attachments[0].filename, prepared.filename);
     assert.ok(multipart.body.includes(Buffer.from('@admin Do you guys think this is cheating?')));
-    assert.ok(multipart.body.includes(fakeGif));
+    assert.ok(multipart.body.includes(fakeMp4));
     assert.ok(multipart.body.includes(Buffer.from(`name="files[0]"; filename="${prepared.filename}"`)));
     const endMarker = Buffer.from('------AutoRefTestBoundary123--\r\n');
     assert.strictEqual(multipart.body.slice(-endMarker.length).toString(), endMarker.toString());
@@ -325,7 +335,7 @@ const rules = require('./autoref-rules');
       assert.strictEqual(captured.options.method, 'POST');
       assert.ok(captured.options.headers['Content-Type'].startsWith('multipart/form-data; boundary='));
       assert.ok(Buffer.isBuffer(captured.options.body));
-      assert.ok(captured.options.body.includes(fakeGif));
+      assert.ok(captured.options.body.includes(fakeMp4));
       assert.ok(captured.options.body.includes(Buffer.from('@admin Do you guys think this is cheating?')));
     } finally {
       global.fetch = originalFetch;
