@@ -116,11 +116,21 @@ try {
     }
     Write-Ok $gameDir
 
-    Write-Step 'Installing BepInEx 5.4.23.4...'
+    Write-Step 'Checking BepInEx 5.4.23.4...'
     $bepCore = Join-Path $gameDir 'BepInEx\core\BepInEx.dll'
-    if (Test-Path $bepCore) {
-        Write-Ok 'BepInEx is already installed.'
+    $bepWinhttp = Join-Path $gameDir 'winhttp.dll'
+    $bepDoorstop = Join-Path $gameDir 'doorstop_config.ini'
+    $bepVersion = ''
+    if (Test-Path -LiteralPath $bepCore) {
+        try { $bepVersion = [string](Get-Item -LiteralPath $bepCore).VersionInfo.FileVersion } catch { }
+    }
+    $bepReady = (Test-Path -LiteralPath $bepCore) -and (Test-Path -LiteralPath $bepWinhttp) -and (Test-Path -LiteralPath $bepDoorstop) -and ($bepVersion -eq '5.4.23.4')
+    if ($bepReady) {
+        Write-Ok 'BepInEx 5.4.23.4 is already installed.'
     } else {
+        if (Test-Path -LiteralPath $bepCore) {
+            Write-Ok ('Repairing incomplete BepInEx (found version ' + $bepVersion + ', winhttp=' + (Test-Path -LiteralPath $bepWinhttp) + ').')
+        }
         $bepZip = Join-Path $env:TEMP 'BepInEx_win_x64_5.4.23.4.zip'
         $bepExtract = Join-Path $env:TEMP ('bepinex-' + [guid]::NewGuid().ToString('N'))
         $bepUrl = 'https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.4/BepInEx_win_x64_5.4.23.4.zip'
@@ -134,8 +144,12 @@ try {
             Remove-Item -Path $bepZip -Force -ErrorAction SilentlyContinue
             Remove-Item -Path $bepExtract -Recurse -Force -ErrorAction SilentlyContinue
         }
-        if (-not (Test-Path $bepCore)) { Stop-Setup 'BepInEx extraction did not produce BepInEx\core\BepInEx.dll.' }
-        Write-Ok 'BepInEx installed.'
+        if (-not (Test-Path -LiteralPath $bepCore)) { Stop-Setup 'BepInEx extraction did not produce BepInEx\core\BepInEx.dll.' }
+        if (-not (Test-Path -LiteralPath $bepWinhttp)) { Stop-Setup 'BepInEx extraction did not produce winhttp.dll.' }
+        if (-not (Test-Path -LiteralPath $bepDoorstop)) { Stop-Setup 'BepInEx extraction did not produce doorstop_config.ini.' }
+        $cacheDir = Join-Path $gameDir 'BepInEx\cache'
+        if (Test-Path -LiteralPath $cacheDir) { Remove-Item -LiteralPath $cacheDir -Recurse -Force -ErrorAction SilentlyContinue }
+        Write-Ok 'BepInEx 5.4.23.4 installed.'
     }
 
     Write-Step 'Installing AutoRef.dll...'
