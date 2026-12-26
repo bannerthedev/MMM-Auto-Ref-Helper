@@ -535,6 +535,30 @@ async function loadGuildSnapshot(force = false) {
   }
 }
 
+async function fetchFreshGuildRoles() {
+  const guildId = getGuildId();
+  const token = getDiscordToken();
+  if (!guildId || !token) return null;
+  try {
+    const roles = await discordRest('GET', `/guilds/${guildId}/roles`, undefined, 5000);
+    if (!Array.isArray(roles)) return null;
+    const cachedRoles = guildCache.data && guildCache.data.ok ? guildCache.data.roles : null;
+    if (Array.isArray(cachedRoles)) {
+      const cachedIds = new Set(cachedRoles.map((role) => String((role && role.id) || '')));
+      const freshIds = new Set(roles.map((role) => String((role && role.id) || '')));
+      if (cachedIds.size !== freshIds.size || [...freshIds].some((id) => !cachedIds.has(id))) {
+        // A team role was added/removed: drop the cached member roles too so the
+        // plugin's next /autoref/rules request rebuilds rosters from fresh data.
+        guildCache = { at: 0, data: null, error: '' };
+      }
+    }
+    return roles;
+  } catch (err) {
+    console.warn('[rules] Could not load fresh Discord roles:', (err && err.message) || String(err));
+    return null;
+  }
+}
+
 async function getRulesDocument(query = {}) {
   const snapshot = await loadGuildSnapshot();
   const result = buildRulesDocument({
@@ -1174,6 +1198,7 @@ module.exports = {
   hasExactTeamRole,
   buildRulesDocument,
   getRulesDocument,
+  fetchFreshGuildRoles,
   loadGuildSnapshot,
   findMemberCandidates,
   pickBestCandidate,

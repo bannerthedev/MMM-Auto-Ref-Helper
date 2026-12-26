@@ -465,6 +465,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
         const target = targetPlayers(style, caster);
 
+        // Acknowledge the interaction immediately: checking Discord roles on a large
+        // guild can take longer than Discord's 3-second reply window.
+        await interaction.deferReply();
+
         const seasonInfo = league.seasonSummary();
         const seasonLine = seasonInfo
           ? `\n${seasonInfo.season} · ${seasonInfo.format} · first to ${seasonInfo.matchTarget} · ${seasonInfo.timeCap} round cap`
@@ -473,15 +477,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
         let unknown = activeNames.length ? [team1, team2].filter((name) => !league.hasTeam(name)) : [];
         if (unknown.length) {
           // Newly created Discord team roles are real teams even before data/league.json
-          // is updated. Force a fresh snapshot so a role created seconds ago is seen and
-          // the plugin's next /autoref/rules request also uses the new roster.
-          try {
-            const snapshot = await autorefRules.loadGuildSnapshot(true);
-            if (snapshot.ok) {
-              unknown = unknown.filter((name) => !autorefRules.hasExactTeamRole(snapshot.roles, name));
-            }
-          } catch (err) {
-            console.warn('[discord] Could not refresh Discord team roles:', err && err.message ? err.message : err);
+          // is updated. Only fetch the role list (fast) instead of loading every member.
+          const roles = await autorefRules.fetchFreshGuildRoles();
+          if (roles) {
+            unknown = unknown.filter((name) => !autorefRules.hasExactTeamRole(roles, name));
           }
         }
         const rosterNote = unknown.length
@@ -490,7 +489,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
         setCommand(`JOIN:${code}:${target}:${team1}:${team2}:${caster === 'Yes' ? 1 : 0}:${matchType}`);
 
-        await interaction.reply(
+        await interaction.editReply(
           `🦍 **Auto Ref joining room \`${code}\`**\n` +
           `**${team1}** vs **${team2}** · ${style} · Caster: **${caster}**\n` +
           `**${matchType} Match** starts automatically at **${target} players** ` +
