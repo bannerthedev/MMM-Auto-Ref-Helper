@@ -191,6 +191,24 @@ function normalizeKey(value) {
     .replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
+/**
+ * Identity key forms for a name. Besides the normalised full key, a mixed
+ * letters+numbers name (normally a Discord username such as "banner1234")
+ * also matches its letters-only form ("banner"). Gorilla Tag names cannot use
+ * many Discord display names (for example "[クリスマス]バナー"), so players
+ * drop the numbers or keep only the Latin letters in-game.
+ */
+function keyForms(value) {
+  const key = normalizeKey(value);
+  if (!key) return [];
+  const forms = [key];
+  if (/[\p{L}]/u.test(key) && /[\p{N}]/u.test(key)) {
+    const letters = key.replace(/[\p{N}]+/gu, '');
+    if (letters.length >= 2 && letters !== key) forms.push(letters);
+  }
+  return forms;
+}
+
 function cleanText(value, maxLength = 80) {
   return String(value == null ? '' : value)
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
@@ -222,7 +240,13 @@ function memberAliases(member) {
 }
 
 function memberKeys(member) {
-  return Array.from(new Set(memberAliases(member).map(normalizeKey).filter(Boolean)));
+  const keys = [];
+  for (const alias of memberAliases(member)) {
+    for (const form of keyForms(alias)) {
+      if (!keys.includes(form)) keys.push(form);
+    }
+  }
+  return keys;
 }
 
 function uniqueStrings(values) {
@@ -345,14 +369,12 @@ function bannedKeysFromStore(bans, members) {
     for (const key of memberKeys(ban)) keys.add(key);
     if (Array.isArray(ban.aliases)) {
       for (const alias of ban.aliases) {
-        const key = normalizeKey(alias);
-        if (key) keys.add(key);
+        for (const form of keyForms(alias)) keys.add(form);
       }
     }
     if (Array.isArray(ban.keys)) {
       for (const key of ban.keys) {
-        const clean = normalizeKey(key);
-        if (clean) keys.add(clean);
+        for (const form of keyForms(key)) keys.add(form);
       }
     }
   }
@@ -646,12 +668,10 @@ function banAliasKeys(ban, members) {
   if (current) for (const key of memberKeys(current)) keys.add(key);
   for (const key of memberKeys(ban)) keys.add(key);
   for (const alias of Array.isArray(ban && ban.aliases) ? ban.aliases : []) {
-    const key = normalizeKey(alias);
-    if (key) keys.add(key);
+    for (const form of keyForms(alias)) keys.add(form);
   }
   for (const key of Array.isArray(ban && ban.keys) ? ban.keys : []) {
-    const clean = normalizeKey(key);
-    if (clean) keys.add(clean);
+    for (const form of keyForms(key)) keys.add(form);
   }
   return keys;
 }
@@ -727,7 +747,9 @@ function stripTeamTagKeys(name, teams) {
   const full = normalizeKey(name);
   const variants = [];
   const add = (value) => {
-    if (value && !variants.includes(value)) variants.push(value);
+    for (const form of keyForms(value)) {
+      if (form && !variants.includes(form)) variants.push(form);
+    }
   };
   add(full);
   for (const team of teams || []) {
@@ -1191,6 +1213,7 @@ module.exports = {
   BAN_REASONS,
   CHEAT_WEBHOOK_CONTENT,
   normalizeKey,
+  keyForms,
   normalizeMatchType,
   memberAliases,
   memberKeys,

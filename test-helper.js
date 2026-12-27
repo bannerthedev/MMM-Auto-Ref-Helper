@@ -143,6 +143,44 @@ const rules = require('./autoref-rules');
   assert.ok(newTeamDoc.text.includes('ROSTER\t1\talpha'));
   assert.ok(newTeamDoc.text.includes('ROSTER\t2\tbeta'));
 
+  // Discord display names that cannot be used in Gorilla Tag (e.g. "[クリスマス]バナー")
+  // fall back to the Discord username's letters: "banner1234" matches in-game
+  // "SOVRBANNER" (team tag + letters) and "SOVRBANNER1234" (letters + numbers).
+  const bannerMember = {
+    id: '300001', username: 'banner1234', globalName: '[クリスマス]バナー', nick: 'ソヴァ', roles: ['t1'], bot: false,
+  };
+  const displayNameRoles = [{ id: 't1', name: 'TEST' }, { id: 't2', name: 'TEST1' }];
+  const displayNameMembers = [
+    bannerMember,
+    { id: '300002', username: 'stranger', globalName: 'Stranger', nick: '', roles: ['t2'], bot: false },
+  ];
+  assert.deepStrictEqual(rules.keyForms('banner1234'), ['banner1234', 'banner']);
+  assert.deepStrictEqual(rules.keyForms('[クリスマス]バナー'), ['クリスマスバナー']);
+  assert.ok(rules.memberKeys(bannerMember).includes('banner1234'));
+  assert.ok(rules.memberKeys(bannerMember).includes('banner'));
+  assert.ok(rules.memberKeys(bannerMember).includes('クリスマスバナー'));
+  const displayDoc = rules.buildRulesDocument({
+    team1: 'TEST', team2: 'TEST1', caster: false,
+    roles: displayNameRoles, members: displayNameMembers, bans: [], leagueData,
+  });
+  assert.ok(displayDoc.text.includes('ROSTER\t1\tbanner1234'));
+  assert.ok(displayDoc.text.includes('ROSTER\t1\tbanner'));
+  assert.ok(displayDoc.text.includes('ROSTER\t1\tクリスマスバナー'));
+  assert.strictEqual(rules.resolveRoomMember('SOVRBANNER', displayNameMembers, ['TEST', 'TEST1']).id, '300001');
+  assert.strictEqual(rules.resolveRoomMember('SOVRBANNER1234', displayNameMembers, ['TEST', 'TEST1']).id, '300001');
+  assert.strictEqual(rules.resolveRoomMember('BANNER', displayNameMembers, ['TEST', 'TEST1']).id, '300001');
+  assert.strictEqual(rules.resolveRoomMember('TESTBANNER', displayNameMembers, ['TEST', 'TEST1']).id, '300001');
+  assert.strictEqual(rules.resolveRoomMember('SomeoneElse', displayNameMembers, ['TEST', 'TEST1']), null);
+  const displayBan = {
+    id: '300001', username: 'banner1234', aliases: ['[クリスマス]バナー'], keys: ['banner1234'], reason: 'Cheating',
+  };
+  assert.strictEqual(rules.findBanCandidates('SOVRBANNER', [displayBan], displayNameMembers).length, 1);
+  const displayBanDoc = rules.buildRulesDocument({
+    team1: 'TEST', team2: 'TEST1', caster: false,
+    roles: displayNameRoles, members: displayNameMembers, bans: [displayBan], leagueData,
+  });
+  assert.ok(displayBanDoc.text.includes('BANNED\tbanner'));
+
   // Ban member matching.
   const exactCandidates = rules.findMemberCandidates('john', members);
   assert.strictEqual(rules.pickBestCandidate(exactCandidates).id, '100001');
