@@ -228,6 +228,48 @@ function handleAgentHttp(req, res) {
     return;
   }
 
+  if (req.method === 'POST' && path === '/agent/event') {
+    if (!AGENT_TOKEN) {
+      res.writeHead(503, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('AGENT_TOKEN is not configured');
+      return;
+    }
+    if (!bearerMatches(req.headers.authorization)) {
+      res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('Unauthorized');
+      return;
+    }
+    const chunks = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > 8 * 1024) {
+        tooLarge = true;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (tooLarge) {
+        res.writeHead(413, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Event is too large.');
+        return;
+      }
+      const text = Buffer.concat(chunks).toString('utf8')
+        .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+        .trim()
+        .slice(0, 400);
+      if (text) console.log('[event] ' + text);
+      res.writeHead(204);
+      res.end();
+    });
+    req.on('error', () => {
+      try { res.destroy(); } catch { }
+    });
+    return;
+  }
+
   if (req.method === 'GET' && path === '/') {
     res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
     res.end(

@@ -472,8 +472,59 @@ async function forwardRoomSwitch(req, res) {
   }
 }
 
+async function forwardEvent(req, res) {
+  let raw;
+  try {
+    raw = await readRequestBody(req, 8 * 1024, 'Plugin event');
+  } catch (err) {
+    const status = err && err.status ? err.status : 400;
+    res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Invalid plugin event.');
+    return;
+  }
+  const line = cleanAgentText(raw, 400);
+  if (!line) {
+    res.writeHead(204, { 'Cache-Control': 'no-store' });
+    res.end();
+    return;
+  }
+  console.log(`[plugin] ${line}`);
+  res.writeHead(204, { 'Cache-Control': 'no-store' });
+  res.end();
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    await fetch(`${BOT_URL}/agent/event`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${AGENT_TOKEN}`,
+        'Content-Type': 'text/plain; charset=utf-8',
+      },
+      body: line,
+      signal: controller.signal,
+    });
+  } catch { }
+  finally {
+    clearTimeout(timer);
+  }
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url || '/', 'http://localhost');
+
+  if (req.method === 'POST' && (url.pathname === '/autoref/event' || url.pathname === '/event')) {
+    forwardEvent(req, res).catch((err) => {
+      console.error('[agent] Plugin event handler failed:', err);
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Could not process plugin event.');
+      } else {
+        res.end();
+      }
+    });
+    return;
+  }
 
   if (req.method === 'GET' && (url.pathname === '/autoref/rules' || url.pathname === '/rules')) {
     forwardRules(req, res, url.search).catch((err) => {
