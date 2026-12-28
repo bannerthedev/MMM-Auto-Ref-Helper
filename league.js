@@ -37,6 +37,8 @@ function seasonSummary(source) {
     matchTarget: league.matchTarget,
     timeCapSeconds: league.timeCapSeconds,
     timeCap: league.timeCap,
+    applications: announcementSync.normalizeApplications(league.applications)
+      || { status: 'open', updatedAt: '', announcedBy: '', sourceMessageId: '' },
     teamCount: teams.length || league.teamCount,
     retiredTeamCount: league.retiredTeamCount,
     updatedAt: league.updatedAt,

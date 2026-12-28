@@ -1015,6 +1015,9 @@ async function handleSiteApi(req, res, deps) {
       statsUpdatedAt: statsUpdatedAt || null,
       league: summary ? {
         season: summary.season,
+        seasonNumber: summary.seasonNumber,
+        seasonRoman: summary.seasonRoman,
+        applications: summary.applications ? summary.applications.status : 'open',
         teams: summary.teamCount,
         updatedAt: summary.updatedAt,
         syncedAt: liveForHealth && liveForHealth.live ? liveForHealth.live.syncedAt : null,

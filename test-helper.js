@@ -633,9 +633,11 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(built.applications.status, 'closed');
     assert.strictEqual(league.seasonSummary(built).season, 'Season 11');
     assert.strictEqual(league.seasonSummary(built).seasonRoman, 'XI');
+    assert.strictEqual(league.seasonSummary(built).applications.status, 'closed');
     const defaultBuilt = league.buildLive(rawLeague, { teamStats: {} });
     assert.strictEqual(defaultBuilt.season, 'Season X');
     assert.strictEqual(defaultBuilt.applications.status, 'open');
+    assert.strictEqual(league.seasonSummary(defaultBuilt).applications.status, 'open');
   }
 
   // ---------------------------------------------------------------- live AutoRef status
