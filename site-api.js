@@ -1018,6 +1018,7 @@ async function handleSiteApi(req, res, deps) {
         seasonNumber: summary.seasonNumber,
         seasonRoman: summary.seasonRoman,
         applications: summary.applications ? summary.applications.status : 'open',
+        bracketUrl: summary.bracketUrl || '',
         teams: summary.teamCount,
         updatedAt: summary.updatedAt,
         syncedAt: liveForHealth && liveForHealth.live ? liveForHealth.live.syncedAt : null,
@@ -1077,6 +1078,7 @@ async function handleSiteApi(req, res, deps) {
         addedTeams: live.live ? live.live.addedTeams : [],
         matchCount: live.live ? live.live.matchCount : 0,
       } : null,
+      bracketUrl: live && live.bracketUrl ? live.bracketUrl : '',
       webhookConfigured: autorefRules.hasMatchWebhook(),
       cheatWebhookConfigured: autorefRules.hasCheatWebhook(),
     }, req);
@@ -1124,7 +1126,13 @@ async function handleSiteApi(req, res, deps) {
   if (method === 'GET' && pathname === '/public/bracket') {
     const data = await liveLeague.getLiveLeague();
     if (!data) { sendJson(res, 503, { error: 'League data is not available.' }, req); return true; }
-    sendJson(res, 200, { season: data.season, updatedAt: data.updatedAt, bracket: data.bracket }, req);
+    sendJson(res, 200, {
+      season: data.season,
+      updatedAt: data.updatedAt,
+      url: data.bracketUrl || '',
+      link: data.bracketLink || null,
+      bracket: data.bracket,
+    }, req);
     return true;
   }
   if (method === 'GET' && pathname === '/public/champions') {

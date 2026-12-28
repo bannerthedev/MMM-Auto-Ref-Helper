@@ -20,6 +20,7 @@ const league = require('./league');
 const autorefRules = require('./autoref-rules');
 const liveLeague = require('./live-league');
 const announcementSync = require('./announcement-sync');
+const bracketSync = require('./bracket-sync');
 const { createStatusTracker } = require('./autoref-status');
 const { handleSiteApi } = require('./site-api');
 
@@ -488,10 +489,107 @@ const client = new Client({
 const BOT_STARTED_AT = Date.now();
 const ANNOUNCEMENT_GRACE_MS = 10 * 60 * 1000;
 
-// Sova's Discord announcements switch the public league season and team
-// application availability. Only the configured owner user ID can trigger it.
+let scheduleChannelId = '';
+let bracketRefreshTimer = null;
+
+function bracketRefreshIntervalMs() {
+  const configured = Number(process.env.BRACKET_REFRESH_MS);
+  if (Number.isFinite(configured) && configured > 0) return Math.max(30000, configured);
+  return 5 * 60 * 1000;
+}
+
+async function findScheduleChannel(discordClient) {
+  const configuredId = bracketSync.configuredChannelId();
+  if (configuredId) {
+    try {
+      const channel = await discordClient.channels.fetch(configuredId);
+      if (channel) return channel;
+    } catch (err) {
+      console.warn(`[bracket] Could not fetch configured game-schedules channel ${configuredId}:`, err.message);
+    }
+  }
+  const guildId = GUILD_ID || (discordClient.guilds.cache.size ? discordClient.guilds.cache.firstKey() : '');
+  const cached = discordClient.channels.cache.find((channel) => channel
+    && bracketSync.matchesScheduleChannelName(channel.name)
+    && (!guildId || channel.guildId === guildId));
+  if (cached) return cached;
+
+  if (guildId) {
+    try {
+      const guild = discordClient.guilds.cache.get(guildId) || await discordClient.guilds.fetch(guildId);
+      const channels = await guild.channels.fetch();
+      const byName = channels.find((channel) => channel && bracketSync.matchesScheduleChannelName(channel.name));
+      if (byName) return byName;
+      const fallbackId = bracketSync.fallbackChannelId();
+      if (fallbackId) {
+        const fallback = channels.get(fallbackId) || await discordClient.channels.fetch(fallbackId).catch(() => null);
+        if (fallback) return fallback;
+      }
+    } catch (err) {
+      console.warn('[bracket] Could not search guild channels for game-schedules:', err.message);
+    }
+  }
+  const fallbackId = bracketSync.fallbackChannelId();
+  if (fallbackId) {
+    try {
+      const fallback = await discordClient.channels.fetch(fallbackId);
+      if (fallback) return fallback;
+    } catch (err) {
+      console.warn(`[bracket] Could not fetch fallback game-schedules channel ${fallbackId}:`, err.message);
+    }
+  }
+  return null;
+}
+
+async function refreshBracketLink(discordClient) {
+  try {
+    const channel = await findScheduleChannel(discordClient);
+    if (!channel || !channel.messages || typeof channel.messages.fetch !== 'function') {
+      console.warn('[bracket] game-schedules channel was not found; keeping the last saved bracket URL.');
+      return;
+    }
+    scheduleChannelId = channel.id;
+    const messages = await channel.messages.fetch({ limit: 50 });
+    const latest = bracketSync.findLatestBracketMessage(messages);
+    if (!latest) return;
+    const result = liveLeague.applyBracketLink(latest);
+    if (result.applied) {
+      console.log(`[bracket] Linked ${latest.url} from #${channel.name || 'game-schedules'} (message ${latest.messageId}).`);
+    }
+  } catch (err) {
+    console.warn('[bracket] Could not refresh bracket URL from Discord:', err && err.message ? err.message : err);
+  }
+}
+
+// Latest URL posted in #game-schedules (or GAME_SCHEDULES_CHANNEL_ID) becomes
+// the live bracket link on the website.
 client.on(Events.MessageCreate, async (message) => {
-  if (!message || !message.author || message.author.bot) return;
+  if (!message) return;
+  try {
+    const messageChannelId = String(message.channelId || (message.channel && message.channel.id) || '');
+    const isScheduleChannel = Boolean(
+      (scheduleChannelId && messageChannelId === scheduleChannelId)
+      || bracketSync.scheduleChannelFromMessage({
+        channelId: messageChannelId,
+        channelName: message.channel && message.channel.name,
+        channel: message.channel,
+      }),
+    );
+    if (isScheduleChannel) {
+      const link = bracketSync.messageToLink(message, messageChannelId);
+      if (link) {
+        scheduleChannelId = scheduleChannelId || messageChannelId;
+        const result = liveLeague.applyBracketLink(link);
+        if (result.applied) {
+          console.log(`[bracket] Linked ${link.url} from #game-schedules (message ${link.messageId}).`);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[bracket] Could not sync bracket message:', err && err.message ? err.message : err);
+  }
+
+  if (!message.author || message.author.bot) return;
   try {
     const state = liveLeague.getTeamStats();
     const rawLeague = league.load();
@@ -544,6 +642,10 @@ client.once(Events.ClientReady, async (c) => {
   } catch (err) {
     console.error('[discord] Failed to register slash commands:', err);
   }
+  await refreshBracketLink(c);
+  if (bracketRefreshTimer) clearInterval(bracketRefreshTimer);
+  bracketRefreshTimer = setInterval(() => { refreshBracketLink(c); }, bracketRefreshIntervalMs());
+  if (typeof bracketRefreshTimer.unref === 'function') bracketRefreshTimer.unref();
 });
 
 /**

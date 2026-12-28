@@ -13,6 +13,7 @@ const path = require('path');
 const league = require('./league');
 const autorefRules = require('./autoref-rules');
 const announcementSync = require('./announcement-sync');
+const bracketSync = require('./bracket-sync');
 
 function statsFile() {
   if (process.env.TEAM_STATS_FILE && process.env.TEAM_STATS_FILE.trim()) {
@@ -31,6 +32,7 @@ function blankState() {
     matchLog: [],
     season: null,
     applications: null,
+    bracketLink: null,
   };
 }
 
@@ -74,6 +76,8 @@ function normalizeState(raw) {
   if (season) state.season = season;
   const applications = announcementSync.normalizeApplications(raw.applications);
   if (applications) state.applications = applications;
+  const bracketLink = bracketSync.normalizeBracketLink(raw.bracketLink);
+  if (bracketLink) state.bracketLink = bracketLink;
   return state;
 }
 
@@ -278,6 +282,34 @@ function applyApplicationUpdate(update, now) {
   return result;
 }
 
+/** Pure state update for the latest bracket URL from #game-schedules. */
+function applyBracketLinkToState(store, update, now = new Date().toISOString()) {
+  if (!store || typeof store !== 'object') return { applied: false, reason: 'missing state' };
+  const parsed = bracketSync.normalizeBracketLink(update);
+  if (!parsed) return { applied: false, reason: 'invalid bracket link' };
+  const previous = bracketSync.normalizeBracketLink(store.bracketLink);
+  if (previous && previous.url === parsed.url && parsed.messageId && previous.messageId === parsed.messageId) {
+    return { applied: false, duplicate: true, bracketLink: previous };
+  }
+  const next = { ...parsed, updatedAt: parsed.updatedAt || now };
+  store.bracketLink = next;
+  return {
+    applied: true,
+    changed: !previous || previous.url !== next.url,
+    bracketLink: next,
+  };
+}
+
+function applyBracketLink(update, now) {
+  ensureLoaded();
+  const result = applyBracketLinkToState(state, update, now);
+  if (result.applied) {
+    const saved = saveTeamStats();
+    return { ...result, saved };
+  }
+  return result;
+}
+
 function registerTeam(rawName) {
   ensureLoaded();
   const name = cleanTeamName(rawName);
@@ -331,8 +363,10 @@ module.exports = {
   applyMatchToState,
   applySeasonUpdateToState,
   applyApplicationUpdateToState,
+  applyBracketLinkToState,
   applySeasonUpdate,
   applyApplicationUpdate,
+  applyBracketLink,
   recordMatchTeams,
   registerTeam,
   getLiveLeague,

@@ -8,6 +8,7 @@ const rules = require('./autoref-rules');
 const league = require('./league');
 const liveLeague = require('./live-league');
 const announcementSync = require('./announcement-sync');
+const bracketSync = require('./bracket-sync');
 const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./autoref-status');
 
 (async () => {
@@ -638,6 +639,96 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(defaultBuilt.season, 'Season X');
     assert.strictEqual(defaultBuilt.applications.status, 'open');
     assert.strictEqual(league.seasonSummary(defaultBuilt).applications.status, 'open');
+  }
+
+  // ---------------------------------------------------------------- game-schedules bracket URL sync
+  {
+    assert.strictEqual(bracketSync.cleanUrl('javascript:alert(1)'), '');
+    assert.strictEqual(
+      bracketSync.cleanUrl('https://brackethq.com/b/gshtd/)'),
+      'https://brackethq.com/b/gshtd/',
+    );
+    assert.strictEqual(
+      bracketSync.extractBracketUrl({
+        content: '# [Season X Bracket Link](https://brackethq.com/b/gshtd/)',
+        embeds: [],
+      }),
+      'https://brackethq.com/b/gshtd/',
+    );
+    assert.strictEqual(bracketSync.extractBracketUrl({ content: '', embeds: [] }), '');
+    assert.strictEqual(bracketSync.extractBracketUrl({
+      content: '',
+      embeds: [],
+      attachments: [{ url: 'https://cdn.discordapp.com/attachments/1/2/IMG_1.png' }],
+    }), '');
+    assert.strictEqual(bracketSync.extractBracketUrl({
+      content: 'bracket: https://example.com/bracket',
+      embeds: [{ url: 'https://brackethq.com/b/gshtd/' }],
+    }), 'https://brackethq.com/b/gshtd/');
+
+    const latest = bracketSync.findLatestBracketMessage([
+      { id: '10', timestamp: '2026-10-01T00:00:00.000Z', content: 'old https://brackethq.com/b/old/', embeds: [], author: { id: 'a' } },
+      { id: '20', timestamp: '2026-11-01T00:00:00.000Z', content: '', embeds: [], author: { id: 'a' } },
+      { id: '30', timestamp: '2026-12-02T20:03:07.171Z', content: '# [Season X Bracket Link](https://brackethq.com/b/gshtd/)', embeds: [], author: { id: 'a' } },
+    ]);
+    assert.strictEqual(latest.url, 'https://brackethq.com/b/gshtd/');
+    assert.strictEqual(latest.messageId, '30');
+    assert.strictEqual(latest.authorId, 'a');
+    assert.strictEqual(latest.postedAt, '2026-12-02T20:03:07.171Z');
+    assert.strictEqual(bracketSync.findLatestBracketMessage([
+      { id: '1', content: '', embeds: [] },
+    ]), null);
+    assert.strictEqual(bracketSync.scheduleChannelFromMessage({ channelId: '123', channelName: 'game-schedules' }), '123');
+    assert.strictEqual(bracketSync.scheduleChannelFromMessage({ channelId: '123', channelName: 'general' }), null);
+    assert.strictEqual(
+      bracketSync.scheduleChannelFromMessage({ channelId: bracketSync.DEFAULT_CHANNEL_ID, channelName: 'renamed' }),
+      bracketSync.DEFAULT_CHANNEL_ID,
+    );
+
+    const rawLeague = league.load();
+    const state = liveLeague.normalizeState({});
+    assert.strictEqual(state.bracketLink, null);
+    const link = {
+      url: 'https://brackethq.com/b/gshtd/',
+      messageId: '30',
+      channelId: '1537596487960231946',
+      authorId: '1377076510896291941',
+      postedAt: '2026-12-02T20:03:07.171Z',
+    };
+    const applied = liveLeague.applyBracketLinkToState(state, link, '2026-12-28T05:00:00.000Z');
+    assert.strictEqual(applied.applied, true);
+    assert.strictEqual(applied.changed, true);
+    assert.strictEqual(state.bracketLink.url, link.url);
+    assert.strictEqual(state.bracketLink.updatedAt, '2026-12-28T05:00:00.000Z');
+    const duplicate = liveLeague.applyBracketLinkToState(state, link);
+    assert.strictEqual(duplicate.duplicate, true);
+    const reposted = liveLeague.applyBracketLinkToState(state, {
+      ...link,
+      messageId: '31',
+      postedAt: '2026-12-29T00:00:00.000Z',
+    }, '2026-12-29T00:00:01.000Z');
+    assert.strictEqual(reposted.applied, true);
+    assert.strictEqual(reposted.changed, false);
+    assert.strictEqual(state.bracketLink.messageId, '31');
+    const moved = liveLeague.applyBracketLinkToState(state, {
+      ...link,
+      url: 'https://brackethq.com/b/new/',
+      messageId: '32',
+    }, '2026-12-30T00:00:00.000Z');
+    assert.strictEqual(moved.changed, true);
+    assert.strictEqual(state.bracketLink.url, 'https://brackethq.com/b/new/');
+
+    const persisted = liveLeague.normalizeState(JSON.parse(JSON.stringify(state)));
+    assert.strictEqual(persisted.bracketLink.url, 'https://brackethq.com/b/new/');
+    const built = league.buildLive(rawLeague, { teamStats: persisted });
+    assert.strictEqual(built.bracketUrl, 'https://brackethq.com/b/new/');
+    assert.strictEqual(built.bracketLink.url, 'https://brackethq.com/b/new/');
+    assert.strictEqual(built.bracket.url, 'https://brackethq.com/b/new/');
+    assert.strictEqual(league.seasonSummary(built).bracketUrl, 'https://brackethq.com/b/new/');
+    const noLink = league.buildLive(rawLeague, { teamStats: {} });
+    assert.strictEqual(noLink.bracketUrl, '');
+    assert.strictEqual(noLink.bracketLink, null);
+    assert.strictEqual(noLink.bracket.url, undefined);
   }
 
   // ---------------------------------------------------------------- live AutoRef status

@@ -67,6 +67,12 @@ Sova (`1377076510896291941`) can switch the live season and team-applications st
 
 Both values are applied live by `league.buildLive`, so `/public/league`, `/public/season`, `/health`, `/public/teams`, `/public/standings`, `/public/bracket`, `/autoref league`, `/autoref code`, and the website all reflect the override without editing `data/league.json`. `/public/league` includes top-level `season`, `seasonNumber`, `seasonRoman`, and `applications: { status, updatedAt, announcedBy, sourceMessageId }`. The website polls `/public/league` and updates its season labels, page title/meta copy, topbar pill, and team-applications labels automatically. Override the trigger user/channels with `SOVA_USER_ID`, `SEASON_ANNOUNCEMENT_CHANNEL_IDS`, and `APPLICATION_ANNOUNCEMENT_CHANNEL_IDS` if needed.
 
+### Automatic bracket link sync
+
+The bot reads the newest message containing a URL in the Discord `game-schedules` channel and links it on the website's Bracket page (embedded in an iframe with an "Open bracket in a new tab" fallback). By default it finds the channel by name; set `GAME_SCHEDULES_CHANNEL_ID` to use a specific channel ID instead (the known MMM channel is `1537596487960231946`, used as the final fallback). `GAME_SCHEDULES_CHANNEL_NAME` overrides the default channel name, and `BRACKET_REFRESH_MS` changes the periodic refresh interval (default 5 minutes, minimum 30 seconds).
+
+The bot scans the latest 50 messages on startup (so messages posted while offline are picked up), updates immediately when a new message with a URL arrives, and ignores attachment-only messages. The latest URL and its source message metadata are persisted in `TEAM_STATS_FILE` as `bracketLink`. `/public/league` exposes top-level `bracketUrl` and `bracketLink`, `/public/bracket` exposes `url`/`link`, and `/public/season` and `/health` include `bracketUrl`. The site's static placeholder bracket remains as a fallback if no URL is available.
+
 ### Player stats sync
 
 Player records live in `data/player-stats.json` (override with `PLAYER_STATS_FILE`). The repo ships with an empty `players` list; verified players are added by AutoRef match reports or staff sync. The public directory only publishes records with recorded stats/standings, so a profile that only has linked Discord or retired team history (e.g. a retired captain) stays hidden until real match data exists. The example below uses `banner1234`, which inherits the retired **Freaks (FRKS)** team with **Captain** status.

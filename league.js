@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const announcementSync = require('./announcement-sync');
+const bracketSync = require('./bracket-sync');
 
 const LEAGUE_FILE = path.join(__dirname, 'data', 'league.json');
 const MAX_TEAM_FIELD = 1024;
@@ -39,6 +40,7 @@ function seasonSummary(source) {
     timeCap: league.timeCap,
     applications: announcementSync.normalizeApplications(league.applications)
       || { status: 'open', updatedAt: '', announcedBy: '', sourceMessageId: '' },
+    bracketUrl: league.bracketUrl || (league.bracket && league.bracket.url) || '',
     teamCount: teams.length || league.teamCount,
     retiredTeamCount: league.retiredTeamCount,
     updatedAt: league.updatedAt,
@@ -206,6 +208,10 @@ function buildLive(raw, options = {}) {
   const seasonOverride = announcementSync.normalizeSeasonOverride(stats.season);
   const applications = announcementSync.normalizeApplications(stats.applications)
     || { status: 'open', updatedAt: '', announcedBy: '', sourceMessageId: '' };
+  const bracketLink = bracketSync.normalizeBracketLink(stats.bracketLink);
+  const bracket = bracketLink && raw.bracket && typeof raw.bracket === 'object'
+    ? { ...raw.bracket, url: bracketLink.url, link: bracketLink }
+    : raw.bracket;
   const discordTeams = roleTeams
     .map((role) => ({ id: role && role.id ? String(role.id) : '', name: String(role && role.name || '').trim() }))
     .filter((role) => role.name);
@@ -226,6 +232,9 @@ function buildLive(raw, options = {}) {
       seasonRoman: seasonOverride.seasonRoman,
     } : {}),
     applications,
+    bracketUrl: bracketLink ? bracketLink.url : '',
+    bracketLink: bracketLink || null,
+    bracket,
     updatedAt: updatedAt || new Date().toISOString(),
     teams,
     standings,
