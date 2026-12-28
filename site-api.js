@@ -1019,6 +1019,17 @@ async function handleSiteApi(req, res, deps) {
         seasonRoman: summary.seasonRoman,
         applications: summary.applications ? summary.applications.status : 'open',
         bracketUrl: summary.bracketUrl || '',
+        bracketResolved: Boolean(summary.bracketData),
+        bracketData: summary.bracketData ? {
+          title: summary.bracketData.title || '',
+          url: summary.bracketData.url || '',
+          fetchedAt: summary.bracketData.fetchedAt || '',
+          sourceUpdatedAt: summary.bracketData.sourceUpdatedAt || '',
+          updatedAt: summary.bracketData.updatedAt || '',
+          winnersRounds: Array.isArray(summary.bracketData.winners) ? summary.bracketData.winners.length : 0,
+          losersRounds: Array.isArray(summary.bracketData.losers) ? summary.bracketData.losers.length : 0,
+          finalsMatches: Array.isArray(summary.bracketData.finals) ? summary.bracketData.finals.length : 0,
+        } : null,
         teams: summary.teamCount,
         updatedAt: summary.updatedAt,
         syncedAt: liveForHealth && liveForHealth.live ? liveForHealth.live.syncedAt : null,
@@ -1131,6 +1142,7 @@ async function handleSiteApi(req, res, deps) {
       updatedAt: data.updatedAt,
       url: data.bracketUrl || '',
       link: data.bracketLink || null,
+      data: data.bracketData || null,
       bracket: data.bracket,
     }, req);
     return true;

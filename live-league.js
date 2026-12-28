@@ -33,6 +33,7 @@ function blankState() {
     season: null,
     applications: null,
     bracketLink: null,
+    bracketData: null,
   };
 }
 
@@ -78,6 +79,8 @@ function normalizeState(raw) {
   if (applications) state.applications = applications;
   const bracketLink = bracketSync.normalizeBracketLink(raw.bracketLink);
   if (bracketLink) state.bracketLink = bracketLink;
+  const bracketData = bracketSync.normalizeBracketData(raw.bracketData);
+  if (bracketData) state.bracketData = bracketData;
   return state;
 }
 
@@ -292,7 +295,9 @@ function applyBracketLinkToState(store, update, now = new Date().toISOString()) 
     return { applied: false, duplicate: true, bracketLink: previous };
   }
   const next = { ...parsed, updatedAt: parsed.updatedAt || now };
+  const urlChanged = !previous || !bracketSync.sameBracketUrl(previous.url, next.url);
   store.bracketLink = next;
+  if (urlChanged) store.bracketData = null;
   return {
     applied: true,
     changed: !previous || previous.url !== next.url,
@@ -303,6 +308,36 @@ function applyBracketLinkToState(store, update, now = new Date().toISOString()) 
 function applyBracketLink(update, now) {
   ensureLoaded();
   const result = applyBracketLinkToState(state, update, now);
+  if (result.applied) {
+    const saved = saveTeamStats();
+    return { ...result, saved };
+  }
+  return result;
+}
+
+/** Pure state update for the parsed Bracket HQ page behind the linked URL. */
+function applyBracketDataToState(store, url, data, now = new Date().toISOString()) {
+  if (!store || typeof store !== 'object') return { applied: false, reason: 'missing state' };
+  const targetUrl = bracketSync.cleanUrl(url) || (data && bracketSync.cleanUrl(data.url));
+  const parsed = bracketSync.normalizeBracketData(data);
+  if (!targetUrl || !parsed) return { applied: false, reason: 'invalid bracket data' };
+  const next = { ...parsed, url: targetUrl, fetchedAt: parsed.fetchedAt || now, updatedAt: now };
+  const previous = bracketSync.normalizeBracketData(store.bracketData);
+  const comparable = (value) => JSON.stringify({ ...value, fetchedAt: '', updatedAt: '' });
+  if (previous && bracketSync.sameBracketUrl(previous.url, next.url) && comparable(previous) === comparable(next)) {
+    return { applied: false, duplicate: true, bracketData: previous };
+  }
+  store.bracketData = next;
+  return {
+    applied: true,
+    changed: !previous || !bracketSync.sameBracketUrl(previous.url, next.url) || comparable(previous) !== comparable(next),
+    bracketData: next,
+  };
+}
+
+function applyBracketData(url, data, now) {
+  ensureLoaded();
+  const result = applyBracketDataToState(state, url, data, now);
   if (result.applied) {
     const saved = saveTeamStats();
     return { ...result, saved };
@@ -364,9 +399,11 @@ module.exports = {
   applySeasonUpdateToState,
   applyApplicationUpdateToState,
   applyBracketLinkToState,
+  applyBracketDataToState,
   applySeasonUpdate,
   applyApplicationUpdate,
   applyBracketLink,
+  applyBracketData,
   recordMatchTeams,
   registerTeam,
   getLiveLeague,

@@ -41,6 +41,8 @@ function seasonSummary(source) {
     applications: announcementSync.normalizeApplications(league.applications)
       || { status: 'open', updatedAt: '', announcedBy: '', sourceMessageId: '' },
     bracketUrl: league.bracketUrl || (league.bracket && league.bracket.url) || '',
+    bracketLink: league.bracketLink || null,
+    bracketData: league.bracketData || null,
     teamCount: teams.length || league.teamCount,
     retiredTeamCount: league.retiredTeamCount,
     updatedAt: league.updatedAt,
@@ -209,8 +211,12 @@ function buildLive(raw, options = {}) {
   const applications = announcementSync.normalizeApplications(stats.applications)
     || { status: 'open', updatedAt: '', announcedBy: '', sourceMessageId: '' };
   const bracketLink = bracketSync.normalizeBracketLink(stats.bracketLink);
+  const rawBracketData = bracketSync.normalizeBracketData(stats.bracketData);
+  const bracketData = rawBracketData && bracketLink && bracketSync.sameBracketUrl(rawBracketData.url, bracketLink.url)
+    ? rawBracketData
+    : null;
   const bracket = bracketLink && raw.bracket && typeof raw.bracket === 'object'
-    ? { ...raw.bracket, url: bracketLink.url, link: bracketLink }
+    ? { ...raw.bracket, url: bracketLink.url, link: bracketLink, ...(bracketData ? { data: bracketData } : {}) }
     : raw.bracket;
   const discordTeams = roleTeams
     .map((role) => ({ id: role && role.id ? String(role.id) : '', name: String(role && role.name || '').trim() }))
@@ -234,6 +240,7 @@ function buildLive(raw, options = {}) {
     applications,
     bracketUrl: bracketLink ? bracketLink.url : '',
     bracketLink: bracketLink || null,
+    bracketData,
     bracket,
     updatedAt: updatedAt || new Date().toISOString(),
     teams,

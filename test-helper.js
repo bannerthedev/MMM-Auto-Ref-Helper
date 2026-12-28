@@ -731,6 +731,215 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(noLink.bracket.url, undefined);
   }
 
+  // ---------------------------------------------------------------- Bracket HQ native bracket parser
+  {
+    const escapeAttr = (value) => String(value)
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const teamsBySeed = [
+      'FATE', 'Suppression', 'EVNY', 'Party Hat Pirates',
+      'Cursed Kats', 'Gelato', 'FEAR', 'Alright',
+      'Energy', 'Zodiac', 'PURE', 'Dare Devil',
+      'Killer Dolphin', 'Faithful Monkeys', 'Electronic Tree Troopers', 'HOP',
+    ];
+    const participantHtml = teamsBySeed.map((name, index) => `<div class="participant" id="participant-${index + 1}"><div class="participant-seed">${index + 1}</div><input type="text" name="participant-${index + 1}" value="${escapeAttr(name)}" /></div>`).join('');
+    const gameData = {
+      7: [1, ['5', '2']],
+      8: [2, ['1', '5']],
+      9: [1, [['5', '3'], ['2', '4']]],
+      10: [2, ['2', '5']],
+      11: [2, ['4', '5']],
+      12: [2, ['3', '5']],
+      13: [1, ['5', '0']],
+      14: [2, ['1', '5']],
+      3: [1, ['5', '1']],
+      4: [2, ['3', '5']],
+      5: [2, ['0', '5']],
+      6: [1, ['5', '2']],
+      1: [1, ['5', '2']],
+      2: [2, ['4', '5']],
+      0: [1, ['5', '3']],
+      '8-L': [2, ['1', '5']],
+      '10-L': [1, ['5', '4']],
+      '12-L': [2, ['2', '5']],
+      '14-L': [1, ['5', '1']],
+      '3-L': [1, ['5', '2']],
+      '4-L': [2, ['3', '5']],
+      '5-L': [1, ['5', '2']],
+      '6-L': [2, ['2', '5']],
+      '1-L': [0, ['1', '2']],
+    };
+    const fixture = `<!doctype html><html><head><title>Season X | Bracket HQ</title></head><body>
+      <input type="hidden" name="name" value="Season X" />
+      <input type="hidden" name="version" value="1798419819" />
+      <select name="type"><option value="s">Single</option><option value="d" selected>Double</option></select>
+      <input type="hidden" name="grand_finals" value="2" />
+      <input type="hidden" name="game_data" value="${escapeAttr(JSON.stringify(gameData))}" />
+      <div class="preview count-16 bracket-16 type-d">${participantHtml}</div>
+    </body></html>`;
+
+    const parsed = bracketSync.parseBracketHqHtml(fixture, 'https://brackethq.com/b/gshtd/');
+    assert.ok(parsed);
+    assert.strictEqual(parsed.provider, 'brackethq');
+    assert.strictEqual(parsed.url, 'https://brackethq.com/b/gshtd/');
+    assert.strictEqual(parsed.title, 'Season X');
+    assert.strictEqual(parsed.type, 'double');
+    assert.strictEqual(parsed.size, 16);
+    assert.strictEqual(parsed.grandFinals, '2');
+    assert.ok(parsed.sourceUpdatedAt);
+    assert.strictEqual(parsed.winners.length, 4);
+    assert.deepStrictEqual(parsed.winners.map((round) => round.title), ['Round 1', 'Quarterfinals', 'Semifinals', 'Winners Final']);
+    assert.deepStrictEqual(parsed.winners.map((round) => round.matches.length), [8, 4, 2, 1]);
+    assert.deepStrictEqual(parsed.losers.map((round) => round.matches.length), [4, 4, 2, 2, 1, 1]);
+    assert.strictEqual(parsed.finals.length, 2);
+
+    const firstRound = parsed.winners[0].matches[0];
+    assert.strictEqual(firstRound.number, 1);
+    assert.strictEqual(firstRound.title, 'Match 1');
+    assert.strictEqual(firstRound.roundTitle, 'Round 1');
+    assert.strictEqual(firstRound.status, 'final');
+    assert.strictEqual(firstRound.statusText, 'FATE wins');
+    assert.strictEqual(firstRound.top.name, 'FATE');
+    assert.strictEqual(firstRound.top.seed, 1);
+    assert.strictEqual(firstRound.top.score, '5');
+    assert.strictEqual(firstRound.top.winner, true);
+    assert.strictEqual(firstRound.bottom.name, 'HOP');
+    assert.strictEqual(firstRound.bottom.score, '2');
+    assert.strictEqual(firstRound.bottom.winner, false);
+
+    const setScores = parsed.winners[0].matches[2];
+    assert.strictEqual(setScores.title, 'Match 3');
+    assert.strictEqual(setScores.top.name, 'Cursed Kats');
+    assert.strictEqual(setScores.top.score, '5 / 3');
+    assert.strictEqual(setScores.bottom.score, '2 / 4');
+    assert.strictEqual(setScores.top.winner, true);
+
+    const quarterfinal = parsed.winners[1].matches[0];
+    assert.strictEqual(quarterfinal.number, 13);
+    assert.strictEqual(quarterfinal.top.name, 'FATE');
+    assert.strictEqual(quarterfinal.bottom.name, 'Alright');
+    assert.strictEqual(quarterfinal.top.winner, true);
+
+    const winnersFinal = parsed.winners[3].matches[0];
+    assert.strictEqual(winnersFinal.number, 27);
+    assert.strictEqual(winnersFinal.top.name, 'FATE');
+    assert.strictEqual(winnersFinal.bottom.name, 'FEAR');
+    assert.strictEqual(winnersFinal.statusText, 'FATE wins');
+
+    const firstLosers = parsed.losers[0].matches[0];
+    assert.strictEqual(firstLosers.number, 9);
+    assert.strictEqual(firstLosers.top.name, 'HOP');
+    assert.strictEqual(firstLosers.bottom.name, 'Energy');
+    assert.strictEqual(firstLosers.top.winner, false);
+    assert.strictEqual(firstLosers.bottom.winner, true);
+
+    const losersRound3 = parsed.losers[2].matches[0];
+    assert.strictEqual(losersRound3.number, 23);
+    assert.strictEqual(losersRound3.top.name, 'Suppression');
+    assert.strictEqual(losersRound3.bottom.name, 'Dare Devil');
+    assert.strictEqual(losersRound3.bottom.tbd, false);
+
+    const liveLosers = parsed.losers[3].matches[0];
+    assert.strictEqual(liveLosers.number, 25);
+    assert.strictEqual(liveLosers.status, 'live');
+    assert.strictEqual(liveLosers.statusText, 'In progress');
+    assert.strictEqual(liveLosers.top.name, 'Party Hat Pirates');
+    assert.strictEqual(liveLosers.bottom.tbd, true);
+    assert.strictEqual(liveLosers.bottom.placeholder, 'Winner of Match 23');
+    assert.strictEqual(liveLosers.top.score, '1');
+    assert.strictEqual(liveLosers.bottom.score, '');
+
+    const losersFinal = parsed.losers[5].matches[0];
+    assert.strictEqual(losersFinal.number, 29);
+    assert.strictEqual(losersFinal.top.name, 'FEAR');
+    assert.strictEqual(losersFinal.bottom.tbd, true);
+    assert.strictEqual(losersFinal.bottom.placeholder, 'Winner of Match 28');
+
+    const grandFinal = parsed.finals[0];
+    assert.strictEqual(grandFinal.number, 30);
+    assert.strictEqual(grandFinal.title, 'Grand Final');
+    assert.strictEqual(grandFinal.top.name, 'FATE');
+    assert.strictEqual(grandFinal.top.tbd, false);
+    assert.strictEqual(grandFinal.bottom.tbd, true);
+    assert.strictEqual(grandFinal.bottom.placeholder, 'Winner of Match 29');
+
+    const reset = parsed.finals[1];
+    assert.strictEqual(reset.number, 31);
+    assert.strictEqual(reset.title, 'Bracket Reset');
+    assert.strictEqual(reset.top.name, 'FATE');
+    assert.strictEqual(reset.bottom.placeholder, 'Winner of Match 29');
+    assert.ok(reset.statusText.includes('winners finalist loses the first series'));
+
+    assert.strictEqual(bracketSync.parseBracketHqHtml('<html></html>', 'https://brackethq.com/b/x/'), null);
+    assert.strictEqual(bracketSync.normalizeBracketData({ url: 'javascript:alert(1)', winners: [] }), null);
+    assert.ok(bracketSync.normalizeBracketData(parsed).winners.length === 4);
+    await assert.rejects(
+      () => bracketSync.fetchBracketPage('https://example.com/bracket'),
+      /Only Bracket HQ links/,
+    );
+
+    const rawLeague = league.load();
+    const state = liveLeague.normalizeState({});
+    const link = {
+      url: 'https://brackethq.com/b/gshtd/',
+      messageId: '40',
+      channelId: '1537596487960231946',
+      authorId: '1377076510896291941',
+      postedAt: '2026-12-02T20:03:07.171Z',
+    };
+    liveLeague.applyBracketLinkToState(state, link, '2026-12-28T06:00:00.000Z');
+    const appliedData = liveLeague.applyBracketDataToState(
+      state,
+      link.url,
+      { ...parsed, fetchedAt: '2026-12-28T06:00:00.500Z' },
+      '2026-12-28T06:00:01.000Z',
+    );
+    assert.strictEqual(appliedData.applied, true);
+    assert.strictEqual(appliedData.changed, true);
+    assert.strictEqual(state.bracketData.url, link.url);
+    assert.strictEqual(state.bracketData.fetchedAt, '2026-12-28T06:00:00.500Z');
+    const duplicateData = liveLeague.applyBracketDataToState(state, link.url, state.bracketData, '2026-12-28T06:05:00.000Z');
+    assert.strictEqual(duplicateData.duplicate, true);
+
+    const changedParsed = JSON.parse(JSON.stringify(parsed));
+    changedParsed.finals[0].top.score = '3';
+    const changedData = liveLeague.applyBracketDataToState(
+      state,
+      link.url,
+      { ...changedParsed, fetchedAt: '2026-12-28T07:00:00.000Z' },
+      '2026-12-28T07:00:01.000Z',
+    );
+    assert.strictEqual(changedData.applied, true);
+    assert.strictEqual(changedData.changed, true);
+    assert.strictEqual(state.bracketData.finals[0].top.score, '3');
+
+    const persistedData = liveLeague.normalizeState(JSON.parse(JSON.stringify(state)));
+    const builtWithData = league.buildLive(rawLeague, { teamStats: persistedData });
+    assert.strictEqual(builtWithData.bracketData.url, link.url);
+    assert.strictEqual(builtWithData.bracketData.finals[0].top.score, '3');
+    assert.strictEqual(builtWithData.bracket.data.fetchedAt, '2026-12-28T07:00:00.000Z');
+    assert.strictEqual(builtWithData.bracket.data.url, link.url);
+    const summary = league.seasonSummary(builtWithData);
+    assert.strictEqual(summary.bracketLink.url, link.url);
+    assert.strictEqual(summary.bracketData.finals.length, 2);
+    assert.strictEqual(summary.bracketData.winners[0].matches[0].top.name, 'FATE');
+
+    const moved = liveLeague.applyBracketLinkToState(state, {
+      ...link,
+      url: 'https://brackethq.com/b/new/',
+      messageId: '41',
+    }, '2026-12-29T00:00:00.000Z');
+    assert.strictEqual(moved.applied, true);
+    assert.strictEqual(moved.changed, true);
+    assert.strictEqual(state.bracketData, null);
+    const builtMoved = league.buildLive(rawLeague, { teamStats: state });
+    assert.strictEqual(builtMoved.bracketData, null);
+    assert.strictEqual(builtMoved.bracket.url, 'https://brackethq.com/b/new/');
+    assert.strictEqual(builtMoved.bracket.data, undefined);
+  }
+
   // ---------------------------------------------------------------- live AutoRef status
   {
     const parseda = parseAgentEvent('round: round 2 ready; runners run / taggers tag', 1700000000000);
@@ -822,6 +1031,16 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     const leagueBody = JSON.parse(leagueRes.body);
     assert.strictEqual(leagueBody.teams.length, leagueBody.standings.length);
     assert.strictEqual(leagueBody.teamCount, leagueBody.teams.length);
+    assert.ok('bracketUrl' in leagueBody);
+    assert.ok('bracketData' in leagueBody);
+    const bracketRes = await callApi('/public/bracket', deps);
+    assert.strictEqual(bracketRes.status, 200);
+    const bracketBody = JSON.parse(bracketRes.body);
+    assert.ok('url' in bracketBody && 'link' in bracketBody && 'data' in bracketBody && 'bracket' in bracketBody);
+    const seasonRes = await callApi('/public/season', deps);
+    assert.strictEqual(seasonRes.status, 200);
+    const seasonBody = JSON.parse(seasonRes.body);
+    assert.ok('bracketUrl' in seasonBody && 'bracketLink' in seasonBody && 'bracketData' in seasonBody);
     const healthRes = await callApi('/health', deps);
     const healthBody = JSON.parse(healthRes.body);
     assert.strictEqual(healthBody.autorefStatus, 'live');
@@ -829,6 +1048,8 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(healthBody.pluginVersion, '3.20.0');
     assert.ok(healthBody.league && healthBody.league.teams >= 28);
     assert.ok(healthBody.league.syncedAt);
+    assert.ok('bracketResolved' in healthBody.league);
+    assert.ok('bracketData' in healthBody.league);
   }
 
   // ---------------------------------------------------------------- player portal role sync + match stats

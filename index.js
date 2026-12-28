@@ -491,11 +491,45 @@ const ANNOUNCEMENT_GRACE_MS = 10 * 60 * 1000;
 
 let scheduleChannelId = '';
 let bracketRefreshTimer = null;
+let bracketFetchInFlight = null;
 
 function bracketRefreshIntervalMs() {
   const configured = Number(process.env.BRACKET_REFRESH_MS);
   if (Number.isFinite(configured) && configured > 0) return Math.max(30000, configured);
   return 5 * 60 * 1000;
+}
+
+function bracketFetchTimeoutMs() {
+  const configured = Number(process.env.BRACKET_FETCH_TIMEOUT_MS);
+  if (Number.isFinite(configured) && configured > 0) return Math.min(60000, Math.max(2000, configured));
+  return 15000;
+}
+
+async function refreshBracketData(url) {
+  const target = bracketSync.cleanUrl(url) || '';
+  if (!target || !bracketSync.isBracketHqUrl(target)) return null;
+  if (bracketFetchInFlight && bracketFetchInFlight.url === target) {
+    return bracketFetchInFlight.promise;
+  }
+  const promise = (async () => {
+    try {
+      const parsed = await bracketSync.fetchBracketPage(target, { timeoutMs: bracketFetchTimeoutMs() });
+      const result = liveLeague.applyBracketData(target, parsed);
+      if (result && result.applied) {
+        console.log(`[bracket] Synced ${parsed.title || 'bracket'} from ${target}.`);
+      }
+      return result;
+    } catch (err) {
+      console.warn(`[bracket] Could not sync bracket page ${target}:`, err && err.message ? err.message : err);
+      return null;
+    }
+  })();
+  bracketFetchInFlight = { url: target, promise };
+  try {
+    return await promise;
+  } finally {
+    if (bracketFetchInFlight && bracketFetchInFlight.promise === promise) bracketFetchInFlight = null;
+  }
 }
 
 async function findScheduleChannel(discordClient) {
@@ -542,22 +576,32 @@ async function findScheduleChannel(discordClient) {
 }
 
 async function refreshBracketLink(discordClient) {
+  let activeUrl = '';
   try {
     const channel = await findScheduleChannel(discordClient);
     if (!channel || !channel.messages || typeof channel.messages.fetch !== 'function') {
       console.warn('[bracket] game-schedules channel was not found; keeping the last saved bracket URL.');
-      return;
-    }
-    scheduleChannelId = channel.id;
-    const messages = await channel.messages.fetch({ limit: 50 });
-    const latest = bracketSync.findLatestBracketMessage(messages);
-    if (!latest) return;
-    const result = liveLeague.applyBracketLink(latest);
-    if (result.applied) {
-      console.log(`[bracket] Linked ${latest.url} from #${channel.name || 'game-schedules'} (message ${latest.messageId}).`);
+    } else {
+      scheduleChannelId = channel.id;
+      const messages = await channel.messages.fetch({ limit: 50 });
+      const latest = bracketSync.findLatestBracketMessage(messages);
+      if (latest) {
+        activeUrl = latest.url;
+        const result = liveLeague.applyBracketLink(latest);
+        if (result.applied) {
+          console.log(`[bracket] Linked ${latest.url} from #${channel.name || 'game-schedules'} (message ${latest.messageId}).`);
+        }
+      }
     }
   } catch (err) {
     console.warn('[bracket] Could not refresh bracket URL from Discord:', err && err.message ? err.message : err);
+  }
+  if (!activeUrl) {
+    const stats = liveLeague.getTeamStats();
+    activeUrl = stats && stats.bracketLink ? stats.bracketLink.url : '';
+  }
+  if (activeUrl && bracketSync.isBracketHqUrl(activeUrl)) {
+    await refreshBracketData(activeUrl);
   }
 }
 
@@ -582,6 +626,9 @@ client.on(Events.MessageCreate, async (message) => {
         const result = liveLeague.applyBracketLink(link);
         if (result.applied) {
           console.log(`[bracket] Linked ${link.url} from #game-schedules (message ${link.messageId}).`);
+        }
+        if (bracketSync.isBracketHqUrl(link.url)) {
+          refreshBracketData(link.url);
         }
       }
     }
