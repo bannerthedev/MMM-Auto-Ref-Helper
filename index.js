@@ -18,6 +18,8 @@ const crypto = require('crypto');
 const { nextCommand } = require('./command-state');
 const league = require('./league');
 const autorefRules = require('./autoref-rules');
+const liveLeague = require('./live-league');
+const { createStatusTracker } = require('./autoref-status');
 const { handleSiteApi } = require('./site-api');
 
 // Always read the .env next to this file, and let it OVERRIDE any DISCORD_TOKEN already set in Windows.
@@ -53,6 +55,8 @@ const MOD_ONLINE_WINDOW_MS = 5000; // agent polls every 1 s; no poll for 5 s = a
 
 const BASE_PLAYERS = { '1v1': 2, '2v2': 4, '3v3': 6, '4v4': 8 };
 const MAX_NAME_LENGTH = 24;
+
+const autorefTracker = createStatusTracker({ onlineWindowMs: MOD_ONLINE_WINDOW_MS });
 
 describeToken(TOKEN);
 
@@ -110,35 +114,33 @@ function describeToken(t) {
 // Ids start from the current time so they never repeat across bot restarts.
 let lastId = Date.now();
 let currentCommand = `${lastId}|NONE`;
-let lastAgentPollAt = 0;
-let lastGameRunning = false;
-let lastModOnline = false;
 
 function setCommand(body) {
   const next = nextCommand(lastId, body, Date.now());
   lastId = next.id;
   currentCommand = next.command;
+  autorefTracker.setCommand(currentCommand);
   console.log(`[command] ${currentCommand}`);
   return currentCommand;
 }
 
 function agentIsOnline() {
-  return Date.now() - lastAgentPollAt < MOD_ONLINE_WINDOW_MS;
+  return autorefTracker.agentOnline();
 }
 
 function modIsOnline() {
-  return agentIsOnline() && lastModOnline;
+  return autorefTracker.modOnline();
 }
 
 function statusNote() {
   if (!AGENT_TOKEN) {
     return '\n⚠️ AGENT_TOKEN is not set on the bot; the local AutoRef agent cannot connect.';
   }
-  if (!agentIsOnline()) {
+  if (!autorefTracker.agentOnline()) {
     return '\n⚠️ Local AutoRef agent has not checked in — is the host PC online and `node agent.js` running?';
   }
-  if (!lastModOnline) {
-    return lastGameRunning
+  if (!autorefTracker.modOnline()) {
+    return autorefTracker.gameRunning()
       ? '\n⏳ Agent online; waiting for the AutoRef plugin to check in.'
       : '\n🚀 Agent online — Gorilla Tag will launch when the command is picked up.';
   }
@@ -177,9 +179,10 @@ function handleAgentHttp(req, res) {
       return;
     }
 
-    lastAgentPollAt = Date.now();
-    lastGameRunning = url.searchParams.get('game') === '1';
-    lastModOnline = url.searchParams.get('mod') === '1';
+    autorefTracker.noteAgentPoll({
+      game: url.searchParams.get('game') === '1',
+      mod: url.searchParams.get('mod') === '1',
+    });
 
     res.writeHead(200, {
       'Content-Type': 'text/plain; charset=utf-8',
@@ -261,6 +264,7 @@ function handleAgentHttp(req, res) {
         .trim()
         .slice(0, 400);
       if (text) console.log('[event] ' + text);
+      if (text) autorefTracker.noteEvent(text);
       res.writeHead(204);
       res.end();
     });
@@ -275,7 +279,7 @@ function handleAgentHttp(req, res) {
     res.end(
       `AutoRef cloud bot running.\n` +
       `Agent online: ${agentIsOnline()}\n` +
-      `Game running: ${lastGameRunning}\n` +
+      `Game running: ${autorefTracker.gameRunning()}\n` +
       `Mod online: ${modIsOnline()}\n`,
     );
     return;
@@ -290,9 +294,11 @@ const server = http.createServer((req, res) => {
     getClient: () => client,
     getStatus: () => ({
       agentOnline: agentIsOnline(),
-      gameRunning: lastGameRunning,
+      gameRunning: autorefTracker.gameRunning(),
       modOnline: modIsOnline(),
+      autoref: autorefTracker.snapshot(),
     }),
+    getAutorefStatus: () => autorefTracker.snapshot(),
   })
     .then((handled) => {
       if (!handled) handleAgentHttp(req, res);
@@ -554,14 +560,25 @@ client.on(Events.InteractionCreate, async (interaction) => {
         const seasonLine = seasonInfo
           ? `\n${seasonInfo.season} · ${seasonInfo.format} · first to ${seasonInfo.matchTarget} · ${seasonInfo.timeCap} round cap`
           : '';
-        const activeNames = league.teamNames();
-        let unknown = activeNames.length ? [team1, team2].filter((name) => !league.hasTeam(name)) : [];
+        let liveLeagueData = null;
+        try { liveLeagueData = await liveLeague.getLiveLeague(); } catch (err) { liveLeagueData = null; }
+        const activeNames = league.teamNames(liveLeagueData || undefined);
+        let unknown = activeNames.length
+          ? [team1, team2].filter((name) => !league.hasTeam(name, liveLeagueData || undefined))
+          : [];
         if (unknown.length) {
-          // Newly created Discord team roles are real teams even before data/league.json
-          // is updated. Only fetch the role list (fast) instead of loading every member.
+          // Newly created Discord team roles are real teams even before the role cache
+          // refreshes. Only fetch the role list (fast) instead of loading every member.
           const roles = await autorefRules.fetchFreshGuildRoles();
           if (roles) {
             unknown = unknown.filter((name) => !autorefRules.hasExactTeamRole(roles, name));
+          }
+        }
+        // A real Discord team outside the Team Roles section (accepted above) becomes
+        // a live team on the website too. Unknown names still get the warning.
+        if (!unknown.length && liveLeagueData) {
+          for (const name of [team1, team2]) {
+            if (!league.hasTeam(name, liveLeagueData)) liveLeague.registerTeam(name);
           }
         }
         const rosterNote = unknown.length
@@ -582,7 +599,9 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
       case 'league': {
         const view = interaction.options.getString('view') || 'overview';
-        await interaction.reply({ embeds: [league.buildLeagueEmbed(view)] });
+        let live = null;
+        try { live = await liveLeague.getLiveLeague(); } catch (err) { live = null; }
+        await interaction.reply({ embeds: [league.buildLeagueEmbed(view, live || undefined)] });
         return;
       }
 

@@ -24,9 +24,10 @@ function load() {
   }
 }
 
-function seasonSummary() {
-  const league = load();
+function seasonSummary(source) {
+  const league = source || load();
   if (!league) return null;
+  const teams = Array.isArray(league.teams) ? league.teams : [];
   return {
     season: league.season,
     seasonNumber: league.seasonNumber,
@@ -35,19 +36,192 @@ function seasonSummary() {
     matchTarget: league.matchTarget,
     timeCapSeconds: league.timeCapSeconds,
     timeCap: league.timeCap,
-    teamCount: league.teamCount,
+    teamCount: teams.length || league.teamCount,
+    retiredTeamCount: league.retiredTeamCount,
     updatedAt: league.updatedAt,
   };
 }
 
-function teamNames() {
-  const league = load();
-  return league ? league.teams.map((team) => team.name) : [];
+function teamNames(source) {
+  const league = source || load();
+  return league && Array.isArray(league.teams) ? league.teams.map((team) => team.name) : [];
 }
 
-function hasTeam(name) {
+function hasTeam(name, source) {
   const needle = String(name || '').trim().toUpperCase();
-  return teamNames().some((team) => team.toUpperCase() === needle);
+  return teamNames(source).some((team) => team.toUpperCase() === needle);
+}
+
+function normalizeTeamKey(value) {
+  return String(value || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function monogramFor(name) {
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length > 1) return words.slice(0, 3).map((word) => word[0]).join('').toUpperCase();
+  return String(name || '').replace(/[^a-z0-9]/gi, '').slice(0, 2).toUpperCase() || 'MM';
+}
+
+function latestIso(values) {
+  let best = '';
+  let bestTime = -Infinity;
+  for (const value of values) {
+    if (!value) continue;
+    const time = Date.parse(value);
+    if (Number.isFinite(time) && time > bestTime) {
+      bestTime = time;
+      best = new Date(time).toISOString();
+    }
+  }
+  return best;
+}
+
+function scoreRecord(team) {
+  if (!team) return { wins: 0, losses: 0 };
+  let wins = Number(team.wins);
+  let losses = Number(team.losses);
+  if (!Number.isFinite(wins) || !Number.isFinite(losses)) {
+    const match = /^(\d+)\s*-\s*(\d+)$/.exec(String(team.record || '').trim());
+    wins = match ? Number(match[1]) : 0;
+    losses = match ? Number(match[2]) : 0;
+  }
+  return { wins: Math.max(0, Math.trunc(wins)), losses: Math.max(0, Math.trunc(losses)) };
+}
+
+/**
+ * Merge the Season X snapshot in data/league.json with live data:
+ *   - Discord team roles (the "Team Roles" role section plus active league names),
+ *   - team names registered by /autoref code,
+ *   - match results and records submitted by the Auto Ref,
+ *   - match reports that mention a team that isn't in the snapshot yet.
+ * Pure function: the caller supplies roleTeams and the persisted team-stats state.
+ */
+function buildLive(raw, options = {}) {
+  if (!raw || typeof raw !== 'object') return null;
+  const stats = options.teamStats && typeof options.teamStats === 'object' ? options.teamStats : {};
+  const deltas = stats.teams && typeof stats.teams === 'object' ? stats.teams : {};
+  const registered = Array.isArray(stats.registeredTeams) ? stats.registeredTeams : [];
+  const roleTeams = Array.isArray(options.roleTeams) ? options.roleTeams : [];
+  const retired = Array.isArray(raw.retired) ? raw.retired : [];
+  const retiredKeys = new Set();
+  for (const entry of retired) {
+    const key = normalizeTeamKey(entry && entry.name);
+    if (key) retiredKeys.add(key);
+  }
+
+  const byKey = new Map();
+  const added = [];
+  const teams = [];
+  const usedDeltas = new Set();
+
+  function pushTeam(entry, source) {
+    const base = entry && typeof entry === 'object' ? entry : {};
+    const name = String(base.name || '').trim();
+    const key = normalizeTeamKey(name);
+    if (!name || !key) return null;
+    if (byKey.has(key)) {
+      const existing = byKey.get(key);
+      if (source === 'discord' && base.discordRoleId && !existing.discordRoleId) existing.discordRoleId = base.discordRoleId;
+      if (source) existing.source = existing.source || source;
+      return existing;
+    }
+    const delta = deltas[key] && typeof deltas[key] === 'object' ? deltas[key] : {};
+    if (deltas[key]) usedDeltas.add(key);
+    const baseScore = scoreRecord(base);
+    const addWins = Math.max(0, Math.trunc(Number(delta.wins) || 0));
+    const addLosses = Math.max(0, Math.trunc(Number(delta.losses) || 0));
+    const wins = baseScore.wins + addWins;
+    const losses = baseScore.losses + addLosses;
+    const played = wins + losses;
+    const winPct = played ? Math.round((wins / played) * 10000) / 10000 : 0;
+    const diff = Math.round(Number(base.diff) || 0) + Math.round(Number(delta.diff) || 0);
+    const status = wins > losses ? 'winning' : wins < losses ? 'losing' : 'even';
+    const team = {
+      ...base,
+      name,
+      record: `${wins}-${losses}`,
+      wins,
+      losses,
+      played,
+      winPct,
+      diff,
+      status,
+      seed: teams.length,
+      monogram: base.monogram || monogramFor(name),
+    };
+    if (source) team.source = source;
+    if (delta.roundsFor != null || delta.roundsAgainst != null) {
+      team.roundsFor = Math.max(0, Number(base.roundsFor) || 0) + Math.max(0, Number(delta.roundsFor) || 0);
+      team.roundsAgainst = Math.max(0, Number(base.roundsAgainst) || 0) + Math.max(0, Number(delta.roundsAgainst) || 0);
+    }
+    if (delta.matches) team.liveMatches = Number(delta.matches) || 0;
+    byKey.set(key, team);
+    teams.push(team);
+    if (source && (source === 'discord' || source === 'autoref' || source === 'match')) {
+      added.push({ name, source });
+    }
+    return team;
+  }
+
+  for (const team of Array.isArray(raw.teams) ? raw.teams : []) pushTeam(team, '');
+  for (const role of roleTeams) {
+    const name = String(role && role.name || '').trim();
+    const key = normalizeTeamKey(name);
+    if (!key || retiredKeys.has(key)) continue;
+    pushTeam({ name, discordRoleId: role.id ? String(role.id) : undefined }, 'discord');
+  }
+  for (const entry of registered) {
+    const name = String(entry && entry.name ? entry.name : entry || '').trim();
+    const key = normalizeTeamKey(name);
+    if (!key || retiredKeys.has(key)) continue;
+    pushTeam({ name }, 'autoref');
+  }
+  for (const [key, delta] of Object.entries(deltas)) {
+    if (usedDeltas.has(key) || retiredKeys.has(key)) continue;
+    pushTeam({ name: (delta && delta.name) || key }, 'match');
+  }
+
+  const standings = teams
+    .slice()
+    .sort((a, b) => b.diff - a.diff || b.winPct - a.winPct || a.name.localeCompare(b.name))
+    .map((team, index) => ({
+      rank: index + 1,
+      name: team.name,
+      record: team.record,
+      wins: team.wins,
+      losses: team.losses,
+      played: team.played,
+      winPct: team.winPct,
+      diff: team.diff,
+      status: team.status,
+    }));
+
+  const updatedAt = latestIso([raw.updatedAt, stats.updatedAt, options.updatedAt]);
+  const discordTeams = roleTeams
+    .map((role) => ({ id: role && role.id ? String(role.id) : '', name: String(role && role.name || '').trim() }))
+    .filter((role) => role.name);
+  const live = {
+    syncedAt: options.now || new Date().toISOString(),
+    updatedAt,
+    discordTeams,
+    addedTeams: added,
+    matchCount: Object.values(deltas).reduce((sum, delta) => sum + Math.max(0, Number(delta && delta.matches) || 0), 0),
+    recentMatches: Array.isArray(stats.matchLog) ? stats.matchLog.slice(-12) : [],
+  };
+
+  return {
+    ...raw,
+    updatedAt: updatedAt || new Date().toISOString(),
+    teams,
+    standings,
+    teamCount: teams.length,
+    retired,
+    retiredTeamCount: retired.length || raw.retiredTeamCount,
+    live,
+  };
 }
 
 function trimToLimit(lines, limit, label) {
@@ -87,8 +261,8 @@ function bracketLines(league) {
   return lines.length ? lines : ['Bracket is awaiting seeding.'];
 }
 
-function buildLeagueEmbed(view = 'overview') {
-  const league = load();
+function buildLeagueEmbed(view = 'overview', source) {
+  const league = source || load();
   if (!league) {
     return {
       title: 'MMM League data unavailable',
@@ -168,7 +342,10 @@ function buildLeagueEmbed(view = 'overview') {
 
 module.exports = {
   LEAGUE_FILE,
+  normalizeTeamKey,
+  monogramFor,
   load,
+  buildLive,
   seasonSummary,
   teamNames,
   hasTeam,

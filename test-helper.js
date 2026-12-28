@@ -5,6 +5,9 @@ const path = require('path');
 const { nextCommand, restampForStartup, parseCommand, isFreshJoin } = require('./command-state');
 const { STEAM_URI, isGorillaTagOutputRunning, gorillaTagRunning } = require('./game-control');
 const rules = require('./autoref-rules');
+const league = require('./league');
+const liveLeague = require('./live-league');
+const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./autoref-status');
 
 (async () => {
   assert.strictEqual(STEAM_URI, 'steam://rungameid/1533390');
@@ -429,6 +432,183 @@ const rules = require('./autoref-rules');
       if (savedCheatUrl === undefined) delete process.env.CHEAT_WEBHOOK_URL;
       else process.env.CHEAT_WEBHOOK_URL = savedCheatUrl;
     }
+  }
+
+  // ---------------------------------------------------------------- live team sync
+  {
+    const rawLeague = league.load();
+    assert.ok(rawLeague && rawLeague.teams.length > 0);
+    const teamRoles = [
+      { id: 'marker-team', name: '——————-Team Roles——————-', position: 49 },
+      { id: 'exec', name: 'Team-Executive', position: 48 },
+      { id: 'cap', name: 'Captain', position: 47 },
+      { id: 'co', name: 'Co Captain', position: 46 },
+      { id: 'tp', name: 'Team Player', position: 45 },
+      { id: 'g1', name: 'Pure', position: 44 },
+      { id: 'g2', name: 'Fate', position: 32 },
+      { id: 'misc', name: '——————- Misc Roles——————-', position: 31 },
+      { id: 'staff', name: 'Staff', position: 76 },
+      { id: 'test', name: 'TEST', position: 1 },
+      { id: 'md', name: 'Moderation Bot', position: 50, managed: true },
+    ];
+    assert.deepStrictEqual(rules.listTeamRoles(teamRoles, rawLeague).map((r) => r.name), ['Pure', 'Fate']);
+    const movedActive = [...teamRoles, { id: 'evny', name: 'EVNY', position: 3 }];
+    assert.deepStrictEqual(rules.listTeamRoles(movedActive, rawLeague).map((r) => r.name), ['Pure', 'Fate', 'EVNY']);
+
+    const fateKey = league.normalizeTeamKey('FATE');
+    const testKey = league.normalizeTeamKey('TEST');
+    const newKey = league.normalizeTeamKey('New Crew');
+    const fateBase = rawLeague.teams.find((t) => league.normalizeTeamKey(t.name) === fateKey);
+    const built = league.buildLive(rawLeague, {
+      roleTeams: [{ id: 'r1', name: 'TEST' }, { id: 'r2', name: 'FATE' }],
+      teamStats: {
+        updatedAt: '2026-12-28T00:00:00.000Z',
+        teams: {
+          [fateKey]: { name: 'FATE', wins: 1, losses: 0, diff: 5, matches: 1 },
+          [testKey]: { name: 'TEST', wins: 0, losses: 1, diff: -5, matches: 1 },
+          [newKey]: { name: 'New Crew', wins: 2, losses: 0, diff: 3, matches: 2 },
+        },
+        registeredTeams: [{ name: 'TEST' }],
+        matchLog: [{ matchId: 'm1', team1: 'FATE', team2: 'TEST', team1Score: 5, team2Score: 0 }],
+      },
+    });
+    assert.strictEqual(built.teamCount, rawLeague.teams.length + 2, 'TEST and New Crew are added live');
+    assert.strictEqual(built.standings.length, built.teamCount);
+    const fate = built.teams.find((t) => league.normalizeTeamKey(t.name) === fateKey);
+    assert.strictEqual(fate.record, `${fateBase.wins + 1}-${fateBase.losses}`);
+    assert.strictEqual(fate.diff, fateBase.diff + 5);
+    const testTeam = built.teams.find((t) => league.normalizeTeamKey(t.name) === testKey);
+    assert.strictEqual(testTeam.record, '0-1');
+    assert.strictEqual(testTeam.source, 'discord');
+    const newCrew = built.teams.find((t) => league.normalizeTeamKey(t.name) === newKey);
+    assert.strictEqual(newCrew.record, '2-0');
+    assert.strictEqual(newCrew.source, 'match');
+    assert.strictEqual(built.live.discordTeams.length, 2);
+    assert.strictEqual(built.live.matchCount, 4);
+    assert.strictEqual(built.live.recentMatches.length, 1);
+    assert.strictEqual(built.updatedAt, '2026-12-28T00:00:00.000Z');
+    assert.strictEqual(built.standings[0].rank, 1);
+
+    const state = liveLeague.normalizeState({});
+    const applied = liveLeague.applyMatchToState(state, {
+      team1: 'FATE', team2: 'Pure', team1Score: 5, team2Score: 3,
+      winnerTeam: 'FATE', matchType: 'Bracket', roundsPlayed: 8,
+      endedAt: '2026-12-28T01:00:00.000Z',
+    }, 'match-1', '2026-12-28T01:00:01.000Z');
+    assert.strictEqual(applied.applied, true);
+    assert.strictEqual(applied.team1Score, 5);
+    assert.strictEqual(applied.team2Score, 3);
+    assert.strictEqual(applied.winnerTeam, 'FATE');
+    assert.strictEqual(state.teams[league.normalizeTeamKey('FATE')].wins, 1);
+    assert.strictEqual(state.teams[league.normalizeTeamKey('FATE')].diff, 2);
+    assert.strictEqual(state.teams[league.normalizeTeamKey('Pure')].losses, 1);
+    assert.strictEqual(state.teams[league.normalizeTeamKey('Pure')].diff, -2);
+    assert.strictEqual(state.matchLog.length, 1);
+    const duplicate = liveLeague.applyMatchToState(state, {
+      team1: 'FATE', team2: 'Pure', team1Score: 5, team2Score: 3, winnerTeam: 'FATE',
+    }, 'match-1', '2026-12-28T01:05:00.000Z');
+    assert.strictEqual(duplicate.duplicate, true);
+    assert.strictEqual(state.teams[league.normalizeTeamKey('FATE')].wins, 1, 'duplicate report is not double counted');
+  }
+
+  // ---------------------------------------------------------------- live AutoRef status
+  {
+    const parseda = parseAgentEvent('round: round 2 ready; runners run / taggers tag', 1700000000000);
+    assert.strictEqual(parseda.category, 'round');
+    assert.strictEqual(parseda.message, 'round 2 ready; runners run / taggers tag');
+    const parsedJoin = parseCommandLine('123|JOIN:ABCD:8:FATE:Pure:1:Bracket');
+    assert.strictEqual(parsedJoin.action, 'JOIN');
+    assert.strictEqual(parsedJoin.team1, 'FATE');
+    assert.strictEqual(parsedJoin.team2, 'Pure');
+    assert.strictEqual(parsedJoin.caster, true);
+    assert.strictEqual(parsedJoin.targetPlayers, 8);
+    assert.strictEqual(parseCommandLine('123|NONE').action, 'NONE');
+
+    let clock = 1700000000000;
+    const tracker = createStatusTracker({ onlineWindowMs: 5000, now: () => clock });
+    assert.strictEqual(tracker.snapshot().status, 'offline');
+    tracker.noteAgentPoll({ game: false, mod: false });
+    assert.strictEqual(tracker.snapshot().status, 'waiting');
+    tracker.noteAgentPoll({ game: true, mod: true });
+    assert.strictEqual(tracker.snapshot().status, 'idle');
+    tracker.setCommand('456|JOIN:ABCD:9:FATE:Pure:0:Bracket');
+    let snap = tracker.snapshot();
+    assert.strictEqual(snap.session.team1, 'FATE');
+    assert.strictEqual(snap.session.team2, 'Pure');
+    assert.strictEqual(snap.status, 'match');
+    tracker.noteEvent('plugin: AutoRef 3.20.0 loaded');
+    tracker.noteEvent('room: in room ABCD (4/9 players)');
+    tracker.noteEvent('match: full lobby 9/9; starting pre-match instructions');
+    snap = tracker.snapshot();
+    assert.strictEqual(snap.pluginVersion, '3.20.0');
+    assert.strictEqual(snap.session.playersJoined, 4);
+    assert.strictEqual(snap.status, 'prematch');
+    tracker.noteEvent('round: round 2 ready; runners run / taggers tag');
+    snap = tracker.snapshot();
+    assert.strictEqual(snap.status, 'live');
+    assert.strictEqual(snap.session.round, 2);
+    tracker.noteEvent('plugin: match won 5-3; force-closing Gorilla Tag');
+    snap = tracker.snapshot();
+    assert.strictEqual(snap.status, 'complete');
+    assert.strictEqual(snap.lastMatch.team1Score, 5);
+    assert.strictEqual(snap.lastMatch.team2Score, 3);
+    assert.strictEqual(JSON.stringify(snap).includes('ABCD'), false, 'public status never exposes the room code');
+    assert.ok(snap.events.length >= 4);
+    clock += 6000;
+    assert.strictEqual(tracker.snapshot().status, 'offline');
+  }
+
+  // ---------------------------------------------------------------- public API live payloads
+  {
+    const { handleSiteApi } = require('./site-api');
+    function callApi(urlPath, deps) {
+      return new Promise((resolve, reject) => {
+        const res = {
+          status: 0,
+          headers: {},
+          writeHead(status, headers) { this.status = status; Object.assign(this.headers, headers || {}); },
+          end(body) { resolve({ status: this.status, headers: this.headers, body: body == null ? '' : String(body) }); },
+        };
+        handleSiteApi({ url: urlPath, method: 'GET', headers: {} }, res, deps || {})
+          .then((handled) => { if (!handled) reject(new Error('not handled')); })
+          .catch(reject);
+      });
+    }
+    let clock = 1700000000000;
+    const tracker = createStatusTracker({ onlineWindowMs: 5000, now: () => clock });
+    tracker.noteAgentPoll({ game: true, mod: true });
+    tracker.setCommand('789|JOIN:WXYZ:8:FATE:Pure:0:Seeding');
+    tracker.noteEvent('plugin: AutoRef 3.20.0 loaded');
+    tracker.noteEvent('round: round 1 ready; runners run / taggers tag');
+    const deps = {
+      getClient: () => ({ isReady: () => true, user: { tag: 'MMM#0001' } }),
+      getStatus: () => ({ agentOnline: true, gameRunning: true, modOnline: true }),
+      getAutorefStatus: () => tracker.snapshot(),
+    };
+    const autorefRes = await callApi('/public/autoref', deps);
+    assert.strictEqual(autorefRes.status, 200);
+    const autorefBody = JSON.parse(autorefRes.body);
+    assert.strictEqual(autorefBody.status, 'live');
+    assert.strictEqual(autorefBody.session.team1, 'FATE');
+    assert.strictEqual(autorefBody.botOnline, true);
+    assert.strictEqual(JSON.stringify(autorefBody).includes('WXYZ'), false);
+    const teamsRes = await callApi('/public/teams', deps);
+    assert.strictEqual(teamsRes.status, 200);
+    const teamsBody = JSON.parse(teamsRes.body);
+    assert.ok(Array.isArray(teamsBody.teams) && teamsBody.teams.length >= 28);
+    assert.ok(teamsBody.live && Array.isArray(teamsBody.live.discordTeams));
+    const leagueRes = await callApi('/public/league', deps);
+    assert.strictEqual(leagueRes.status, 200);
+    const leagueBody = JSON.parse(leagueRes.body);
+    assert.strictEqual(leagueBody.teams.length, leagueBody.standings.length);
+    assert.strictEqual(leagueBody.teamCount, leagueBody.teams.length);
+    const healthRes = await callApi('/health', deps);
+    const healthBody = JSON.parse(healthRes.body);
+    assert.strictEqual(healthBody.autorefStatus, 'live');
+    assert.strictEqual(healthBody.currentMatch.team1, 'FATE');
+    assert.strictEqual(healthBody.pluginVersion, '3.20.0');
+    assert.ok(healthBody.league && healthBody.league.teams >= 28);
+    assert.ok(healthBody.league.syncedAt);
   }
 
   const running = await gorillaTagRunning();

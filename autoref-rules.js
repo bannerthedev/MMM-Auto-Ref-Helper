@@ -45,6 +45,7 @@ const CHEAT_CLIP_MAX_BYTES = 8 * 1024 * 1024;
 const CHEAT_CONTENT_TYPES = { 'video/mp4': 'mp4' };
 
 let guildCache = { at: 0, data: null, error: '' };
+let rolesCache = { at: 0, attemptedAt: 0, roles: [], error: '' };
 let channelCache = { at: 0, id: '' };
 let bansState = null;
 let settingsState = null;
@@ -329,6 +330,56 @@ function findTeamRole(roles, teamName, leagueData) {
   return best;
 }
 
+const GENERIC_TEAM_ROLE_KEYS = new Set([
+  'teamexecutive', 'captain', 'cocaptain', 'teamplayer',
+]);
+
+function sectionKey(role) {
+  return String((role && role.name) || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+/**
+ * Active Discord team roles that should be synced to the website and /autoref league.
+ * The guild groups team roles between the "Team Roles" and "Misc Roles" separator
+ * roles. Generic membership roles (Team Player, Captain, Co Captain, Team-Executive)
+ * and separator roles are excluded. An exact match for an active league team counts
+ * even if the role was moved elsewhere. Retired identities are not re-added.
+ */
+function listTeamRoles(roles, leagueData) {
+  const data = leagueData || league.load();
+  const list = (Array.isArray(roles) ? roles : []).filter((role) => role && !role.managed);
+  const activeKeys = new Set(((data && data.teams) || [])
+    .map((team) => normalizeKey(team && team.name)).filter(Boolean));
+  const retiredKeys = new Set(((data && data.retired) || [])
+    .map((team) => normalizeKey(team && team.name)).filter(Boolean));
+
+  let teamMarker = null;
+  let miscMarker = null;
+  for (const role of list) {
+    const key = sectionKey(role);
+    if (!teamMarker && key.includes('teamroles')) teamMarker = role;
+    if (!miscMarker && key.includes('miscroles')) miscMarker = role;
+  }
+
+  const out = [];
+  for (const role of list) {
+    const name = String(role.name || '').trim();
+    if (!name || name === '@everyone') continue;
+    const key = normalizeKey(name);
+    if (!key || GENERIC_TEAM_ROLE_KEYS.has(key)) continue;
+    if (/teamroles|miscroles/.test(key)) continue;
+    const position = Number(role.position) || 0;
+    const inTeamSection = Boolean(teamMarker)
+      && position < (Number(teamMarker.position) || 0)
+      && (!miscMarker || position > (Number(miscMarker.position) || 0));
+    if (!inTeamSection && !activeKeys.has(key)) continue;
+    if (!inTeamSection && retiredKeys.has(key) && !activeKeys.has(key)) continue;
+    out.push({ id: String(role.id || ''), name, position });
+  }
+  out.sort((a, b) => b.position - a.position || a.name.localeCompare(b.name));
+  return out;
+}
+
 /**
  * Exact team-role check used by /autoref code for teams that are not in the static
  * league list yet (for example a freshly created Discord team role). Managed roles
@@ -564,6 +615,7 @@ async function fetchFreshGuildRoles() {
   try {
     const roles = await discordRest('GET', `/guilds/${guildId}/roles`, undefined, 5000);
     if (!Array.isArray(roles)) return null;
+    rolesCache = { at: Date.now(), attemptedAt: Date.now(), roles, error: '' };
     const cachedRoles = guildCache.data && guildCache.data.ok ? guildCache.data.roles : null;
     if (Array.isArray(cachedRoles)) {
       const cachedIds = new Set(cachedRoles.map((role) => String((role && role.id) || '')));
@@ -578,6 +630,31 @@ async function fetchFreshGuildRoles() {
   } catch (err) {
     console.warn('[rules] Could not load fresh Discord roles:', (err && err.message) || String(err));
     return null;
+  }
+}
+
+/**
+ * Cached guild role list for public league/team sync. This fetches only roles
+ * (not the full member list) and keeps the last successful list if Discord fails.
+ */
+async function fetchGuildRolesCached(force = false) {
+  const now = Date.now();
+  if (!force && rolesCache.at && now - rolesCache.at < GUILD_CACHE_MS) return rolesCache.roles;
+  if (!force && rolesCache.error && now - rolesCache.attemptedAt < GUILD_ERROR_CACHE_MS) {
+    return rolesCache.roles || [];
+  }
+  const guildId = getGuildId();
+  const token = getDiscordToken();
+  if (!guildId || !token) return rolesCache.roles || [];
+  rolesCache = { ...rolesCache, attemptedAt: now };
+  try {
+    const roles = await discordRest('GET', `/guilds/${guildId}/roles`, undefined, 5000);
+    if (!Array.isArray(roles)) return rolesCache.roles || [];
+    rolesCache = { at: Date.now(), attemptedAt: Date.now(), roles, error: '' };
+    return roles;
+  } catch (err) {
+    rolesCache = { ...rolesCache, error: (err && err.message) || String(err) };
+    return rolesCache.roles || [];
   }
 }
 
@@ -1218,10 +1295,12 @@ module.exports = {
   memberAliases,
   memberKeys,
   findTeamRole,
+  listTeamRoles,
   hasExactTeamRole,
   buildRulesDocument,
   getRulesDocument,
   fetchFreshGuildRoles,
+  fetchGuildRolesCached,
   loadGuildSnapshot,
   findMemberCandidates,
   pickBestCandidate,

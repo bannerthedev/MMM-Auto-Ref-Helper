@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const league = require('./league');
+const liveLeague = require('./live-league');
 const autorefRules = require('./autoref-rules');
 
 const DISCORD_API = 'https://discord.com/api/v10';
@@ -665,6 +666,22 @@ function ensureMatchTeam(record, team) {
   record.teamHistory = history;
 }
 
+function autorefSessionSummary(session) {
+  if (!session || typeof session !== 'object') return null;
+  return {
+    action: session.action || 'JOIN',
+    team1: String(session.team1 || ''),
+    team2: String(session.team2 || ''),
+    caster: Boolean(session.caster),
+    matchType: String(session.matchType || 'Seeding'),
+    targetPlayers: Number(session.targetPlayers) || 0,
+    playersJoined: session.playersJoined == null ? null : Number(session.playersJoined),
+    round: session.round == null ? null : Number(session.round),
+    phase: String(session.phase || ''),
+    queuedAt: session.queuedAt || '',
+  };
+}
+
 function applyMatchPlayer(record, entry, report) {
   if (!record.season) {
     const leagueData = league.load();
@@ -728,8 +745,13 @@ async function handleSiteApi(req, res, deps) {
   }
 
   if (method === 'GET' && pathname === '/health') {
-    const summary = league.seasonSummary();
+    let liveForHealth = null;
+    try { liveForHealth = await liveLeague.getLiveLeague(); } catch (err) { liveForHealth = null; }
+    const summary = league.seasonSummary(liveForHealth || undefined);
     const discordOnline = Boolean(client && typeof client.isReady === 'function' && client.isReady());
+    const autoref = deps && typeof deps.getAutorefStatus === 'function'
+      ? deps.getAutorefStatus()
+      : (status && status.autoref ? status.autoref : null);
     sendJson(res, 200, {
       ok: true,
       service: 'MMM Auto Ref Helper',
@@ -737,12 +759,21 @@ async function handleSiteApi(req, res, deps) {
       discordOnline,
       botOnline: discordOnline,
       discordTag: client && client.user ? client.user.tag : null,
-      agentOnline: Boolean(status.agentOnline),
-      gameRunning: Boolean(status.gameRunning),
-      modOnline: Boolean(status.modOnline),
+      agentOnline: Boolean(status.agentOnline || (autoref && autoref.agentOnline)),
+      gameRunning: Boolean(status.gameRunning || (autoref && autoref.gameRunning)),
+      modOnline: Boolean(status.modOnline || (autoref && autoref.modOnline)),
+      pluginVersion: autoref ? (autoref.pluginVersion || null) : null,
+      autorefStatus: autoref ? (autoref.status || 'offline') : 'offline',
+      currentMatch: autoref && autoref.session ? autorefSessionSummary(autoref.session) : null,
+      lastMatch: autoref ? (autoref.lastMatch || null) : null,
       playersLoaded: players.size,
       statsUpdatedAt: statsUpdatedAt || null,
-      league: summary ? { season: summary.season, teams: summary.teamCount, updatedAt: summary.updatedAt } : null,
+      league: summary ? {
+        season: summary.season,
+        teams: summary.teamCount,
+        updatedAt: summary.updatedAt,
+        syncedAt: liveForHealth && liveForHealth.live ? liveForHealth.live.syncedAt : null,
+      } : null,
       webhookConfigured: autorefRules.hasMatchWebhook(),
       cheatWebhookConfigured: autorefRules.hasCheatWebhook(),
       bansCount: autorefRules.listBans().length,
@@ -750,38 +781,106 @@ async function handleSiteApi(req, res, deps) {
     return true;
   }
 
+  if (method === 'GET' && pathname === '/public/autoref') {
+    const autoref = deps && typeof deps.getAutorefStatus === 'function'
+      ? deps.getAutorefStatus()
+      : (status && status.autoref ? status.autoref : {
+        agentOnline: Boolean(status && status.agentOnline),
+        gameRunning: Boolean(status && status.gameRunning),
+        modOnline: Boolean(status && status.modOnline),
+        pluginVersion: null,
+        status: status && status.agentOnline ? 'idle' : 'offline',
+        phase: 'idle',
+        session: null,
+        lastMatch: null,
+        events: [],
+        updatedAt: new Date().toISOString(),
+      });
+    let live = null;
+    try { live = await liveLeague.getLiveLeague(); } catch (err) { live = null; }
+    const recentMatches = live && live.live && Array.isArray(live.live.recentMatches)
+      ? live.live.recentMatches.slice(-6).reverse()
+      : [];
+    const discordOnline = Boolean(client && typeof client.isReady === 'function' && client.isReady());
+    sendJson(res, 200, {
+      ok: true,
+      service: 'MMM Auto Ref Helper',
+      time: new Date().toISOString(),
+      updatedAt: autoref.updatedAt || new Date().toISOString(),
+      discordOnline,
+      botOnline: discordOnline,
+      discordTag: client && client.user ? client.user.tag : null,
+      agentOnline: Boolean(autoref.agentOnline),
+      gameRunning: Boolean(autoref.gameRunning),
+      modOnline: Boolean(autoref.modOnline),
+      pluginVersion: autoref.pluginVersion || null,
+      status: autoref.status || 'offline',
+      phase: autoref.phase || 'idle',
+      session: autoref.session || null,
+      lastMatch: recentMatches[0] || autoref.lastMatch || null,
+      recentMatches,
+      events: Array.isArray(autoref.events) ? autoref.events : [],
+      league: live ? {
+        season: live.season,
+        teams: Array.isArray(live.teams) ? live.teams.length : 0,
+        updatedAt: live.updatedAt,
+        syncedAt: live.live ? live.live.syncedAt : null,
+        discordTeams: live.live ? live.live.discordTeams.length : 0,
+        addedTeams: live.live ? live.live.addedTeams : [],
+        matchCount: live.live ? live.live.matchCount : 0,
+      } : null,
+      webhookConfigured: autorefRules.hasMatchWebhook(),
+      cheatWebhookConfigured: autorefRules.hasCheatWebhook(),
+    }, req);
+    return true;
+  }
+
   if (method === 'GET' && pathname === '/public/league') {
-    const data = league.load();
+    const data = await liveLeague.getLiveLeague();
     if (!data) { sendJson(res, 503, { error: 'League data is not available.' }, req); return true; }
     sendJson(res, 200, data, req);
     return true;
   }
   if (method === 'GET' && pathname === '/public/season') {
-    const data = league.seasonSummary();
+    const live = await liveLeague.getLiveLeague();
+    const data = league.seasonSummary(live);
     if (!data) { sendJson(res, 503, { error: 'League data is not available.' }, req); return true; }
     sendJson(res, 200, data, req);
     return true;
   }
   if (method === 'GET' && pathname === '/public/teams') {
-    const data = league.load();
+    const data = await liveLeague.getLiveLeague();
     if (!data) { sendJson(res, 503, { error: 'League data is not available.' }, req); return true; }
-    sendJson(res, 200, { season: data.season, updatedAt: data.updatedAt, teams: data.teams, retired: data.retired || [] }, req);
+    sendJson(res, 200, {
+      season: data.season,
+      updatedAt: data.updatedAt,
+      teamCount: data.teams.length,
+      teams: data.teams,
+      retired: data.retired || [],
+      live: data.live || null,
+    }, req);
     return true;
   }
   if (method === 'GET' && pathname === '/public/standings') {
-    const data = league.load();
+    const data = await liveLeague.getLiveLeague();
     if (!data) { sendJson(res, 503, { error: 'League data is not available.' }, req); return true; }
-    sendJson(res, 200, { season: data.season, updatedAt: data.updatedAt, standings: data.standings }, req);
+    sendJson(res, 200, {
+      season: data.season,
+      updatedAt: data.updatedAt,
+      teamCount: data.teams.length,
+      standings: data.standings,
+      live: data.live || null,
+    }, req);
     return true;
   }
   if (method === 'GET' && pathname === '/public/bracket') {
-    const data = league.load();
+    const data = await liveLeague.getLiveLeague();
     if (!data) { sendJson(res, 503, { error: 'League data is not available.' }, req); return true; }
     sendJson(res, 200, { season: data.season, updatedAt: data.updatedAt, bracket: data.bracket }, req);
     return true;
   }
   if (method === 'GET' && pathname === '/public/champions') {
-    const data = league.load();
+    const data = await liveLeague.getLiveLeague();
     if (!data) { sendJson(res, 503, { error: 'League data is not available.' }, req); return true; }
     sendJson(res, 200, { updatedAt: data.updatedAt, champions: data.champions }, req);
     return true;
@@ -942,6 +1041,7 @@ async function handleSiteApi(req, res, deps) {
         matchedCount: previous.matchedCount || 0,
         updated: previous.updated || 0,
         unmatched: previous.unmatched || [],
+        teamsUpdated: previous.teamsUpdated || null,
         updatedAt: statsUpdatedAt || null,
         webhookConfigured: autorefRules.hasMatchWebhook(),
         webhookPosted,
@@ -1001,12 +1101,27 @@ async function handleSiteApi(req, res, deps) {
       });
     }
 
+    let teamUpdate = null;
+    try {
+      teamUpdate = liveLeague.recordMatchTeams(body, matchId);
+    } catch (err) {
+      console.warn('[team-stats] Could not update team records:', (err && err.message) || err);
+    }
+
     const summary = {
       matchId,
       matchedCount: matched.length,
       updated: updatedIds.size,
       unmatched,
       at: new Date().toISOString(),
+      teamsUpdated: teamUpdate && teamUpdate.applied ? {
+        team1: teamUpdate.team1,
+        team2: teamUpdate.team2,
+        team1Score: teamUpdate.team1Score,
+        team2Score: teamUpdate.team2Score,
+        winnerTeam: teamUpdate.winnerTeam,
+        saved: Boolean(teamUpdate.saved),
+      } : null,
       webhookConfigured: autorefRules.hasMatchWebhook(),
       webhookPosted: false,
       webhookInFlight: false,
@@ -1037,6 +1152,7 @@ async function handleSiteApi(req, res, deps) {
       updated: updatedIds.size,
       matched,
       unmatched,
+      teamsUpdated: summary.teamsUpdated,
       saved,
       updatedAt: statsUpdatedAt,
       webhookConfigured: summary.webhookConfigured,
