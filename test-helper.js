@@ -9,6 +9,7 @@ const league = require('./league');
 const liveLeague = require('./live-league');
 const announcementSync = require('./announcement-sync');
 const bracketSync = require('./bracket-sync');
+const bracketPoints = require('./bracket-points');
 const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./autoref-status');
 
 (async () => {
@@ -511,6 +512,166 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     }, 'match-1', '2026-12-28T01:05:00.000Z');
     assert.strictEqual(duplicate.duplicate, true);
     assert.strictEqual(state.teams[league.normalizeTeamKey('FATE')].wins, 1, 'duplicate report is not double counted');
+  }
+
+  // ---------------------------------------------------------------- bracket points (group standings)
+  {
+    // WIN % examples from the reference images.
+    assert.strictEqual(bracketPoints.formatWinPct(0, 0), '0%*');
+    assert.strictEqual(bracketPoints.formatWinPct(0, 5), '0%');
+    assert.strictEqual(bracketPoints.formatWinPct(1, 1), '100%');
+    assert.strictEqual(bracketPoints.formatWinPct(3, 4), '75%');
+    assert.strictEqual(bracketPoints.formatWinPct(4, 6), '66.7%');
+    assert.strictEqual(bracketPoints.formatWinPct(2, 5), '40%');
+    assert.strictEqual(bracketPoints.formatWinPct(7, 7), '100%');
+    assert.strictEqual(bracketPoints.formatWinPct(1, 3), '33.3%');
+    assert.strictEqual(bracketPoints.signedDiff(9), '+9');
+    assert.strictEqual(bracketPoints.signedDiff(0), '0');
+    assert.strictEqual(bracketPoints.signedDiff(-5), '-5');
+
+    // Empty groups keep the current site/bot layout unchanged.
+    assert.deepStrictEqual(bracketPoints.normalizeGroups(undefined), []);
+    assert.deepStrictEqual(bracketPoints.normalizeGroups([]), []);
+    assert.deepStrictEqual(bracketPoints.normalizeGroups([{ name: 'Group A', teams: [] }]), []);
+    assert.deepStrictEqual(bracketPoints.normalizeGroups({ 'Group A': [] }), []);
+
+    // Array and object config forms; empty groups and duplicate teams are dropped.
+    const config = [
+      { name: 'A', teams: ['FATE', 'Pure', 'FATE'] },
+      { name: 'Group B', teams: [] },
+      { name: 'C', teams: ['AVL', 'BTD'] },
+    ];
+    assert.deepStrictEqual(bracketPoints.normalizeGroups(config), [
+      { name: 'Group A', teams: ['FATE', 'Pure'] },
+      { name: 'Group C', teams: ['AVL', 'BTD'] },
+    ]);
+    assert.deepStrictEqual(bracketPoints.normalizeGroups({ 'Group A': ['FATE'], 'Group B': ['AVL'] }), [
+      { name: 'Group A', teams: ['FATE'] },
+      { name: 'Group B', teams: ['AVL'] },
+    ]);
+
+    const teams = [
+      { name: 'FATE', wins: 4, losses: 2, diff: 9 },
+      { name: 'Pure', wins: 2, losses: 3, diff: -4 },
+      { name: 'AVL', wins: 0, losses: 5, diff: -12 },
+      { name: 'BTD', wins: 0, losses: 0, diff: 0 },
+    ];
+    const built = bracketPoints.buildGroups([
+      { name: 'Group A', teams: ['Pure', 'FATE', 'Unknown Team'] },
+      { name: 'Group B', teams: ['AVL', 'BTD'] },
+    ], teams);
+    assert.strictEqual(built.length, 2);
+    assert.strictEqual(built[0].name, 'Group A');
+    assert.strictEqual(built[0].rows[0].name, 'FATE');
+    assert.strictEqual(built[0].rows[0].rank, 1);
+    assert.strictEqual(built[0].rows[0].played, 6);
+    assert.strictEqual(built[0].rows[0].winPctLabel, '66.7%');
+    assert.strictEqual(built[0].rows[1].name, 'Unknown Team');
+    const unknown = built[0].rows[1];
+    assert.deepStrictEqual(
+      { wins: unknown.wins, losses: unknown.losses, played: unknown.played, diff: unknown.diff, label: unknown.winPctLabel },
+      { wins: 0, losses: 0, played: 0, diff: 0, label: '0%*' },
+    );
+    assert.strictEqual(built[0].rows[2].name, 'Pure');
+    assert.strictEqual(built[0].rows[2].winPctLabel, '40%');
+    assert.deepStrictEqual(built[1].rows.map((row) => row.name), ['BTD', 'AVL']);
+
+    const text = bracketPoints.formatBracketPoints(built);
+    assert.strictEqual(
+      text,
+      [
+        'Group A',
+        'FATE 4 W - 2 L - 6 MP - **+9 DIFF** - 66.7% WIN',
+        'Unknown Team 0 W - 0 L - 0 MP - **0 DIFF** - 0%* WIN',
+        'Pure 2 W - 3 L - 5 MP - **-4 DIFF** - 40% WIN',
+        '',
+        'Group B',
+        'BTD 0 W - 0 L - 0 MP - **0 DIFF** - 0%* WIN',
+        'AVL 0 W - 5 L - 5 MP - **-12 DIFF** - 0% WIN',
+      ].join('\n'),
+    );
+    assert.strictEqual(bracketPoints.formatBracketPoints([]), '');
+    assert.ok(bracketPoints.formatGroupBlock(built[0]).includes('FATE 4 W - 2 L - 6 MP - **+9 DIFF** - 66.7% WIN'));
+
+    // Discord message splitting keeps groups intact when they fit within one message.
+    const chunks = bracketPoints.splitDiscordContent(text, 120);
+    assert.ok(chunks.length >= 2);
+    assert.ok(chunks.every((chunk) => chunk.length <= 120));
+    assert.ok(chunks.join('\n').includes('FATE 4 W - 2 L - 6 MP - **+9 DIFF** - 66.7% WIN'));
+
+    // Live league exposes built groups when configured and stays empty by default.
+    const rawLeague = league.load();
+    assert.deepStrictEqual(rawLeague.groups, []);
+    assert.deepStrictEqual(league.buildLive(rawLeague, {}).groups, []);
+    const groupedLeague = league.buildLive({ ...rawLeague, groups: [{ name: 'Group A', teams: ['FATE', 'Pure'] }] }, {
+      teamStats: { teams: { [league.normalizeTeamKey('FATE')]: { name: 'FATE', wins: 1, losses: 0, diff: 5 } } },
+    });
+    assert.strictEqual(groupedLeague.groups.length, 1);
+    assert.strictEqual(groupedLeague.groups[0].name, 'Group A');
+    const fateRow = groupedLeague.groups[0].rows.find((row) => row.name === 'FATE');
+    assert.ok(fateRow);
+    assert.ok(fateRow.played >= 1 && fateRow.wins >= 1);
+    const pointsEmbed = league.buildLeagueEmbed('bracketpoints', groupedLeague);
+    assert.ok(pointsEmbed.title.includes('Bracket Points'));
+    assert.ok(Array.isArray(pointsEmbed.fields) && pointsEmbed.fields.length === 1);
+    assert.strictEqual(pointsEmbed.fields[0].name, 'Group A');
+    assert.ok(pointsEmbed.fields[0].value.includes('FATE') && pointsEmbed.fields[0].value.includes('WIN'));
+    const emptyEmbed = league.buildLeagueEmbed('bracketpoints', rawLeague);
+    assert.ok(emptyEmbed.description.includes('No bracket groups'));
+
+    // Auto-post uses the configured channel or the match webhook; never changes match webhook content.
+    const originalFetch = global.fetch;
+    const savedEnv = {
+      webhook: process.env.MATCH_WEBHOOK_URL,
+      channel: process.env.BRACKET_POINTS_CHANNEL_ID,
+      token: process.env.DISCORD_TOKEN,
+    };
+    try {
+      delete process.env.BRACKET_POINTS_CHANNEL_ID;
+      delete process.env.DISCORD_TOKEN;
+      let captured = null;
+      global.fetch = async (url, options = {}) => {
+        captured = { url: String(url), method: options.method, headers: options.headers, body: options.body };
+        return { ok: true, status: 204, text: async () => '' };
+      };
+
+      // No target configured -> nothing posted, no network call.
+      delete process.env.MATCH_WEBHOOK_URL;
+      captured = null;
+      const noTarget = await rules.postBracketPointsText(text);
+      assert.strictEqual(noTarget.posted, false);
+      assert.strictEqual(captured, null);
+
+      // Falls back to the match webhook channel when BRACKET_POINTS_CHANNEL_ID is unset.
+      process.env.MATCH_WEBHOOK_URL = 'https://discord.com/api/webhooks/123456789012345678/token123';
+      const viaWebhook = await rules.postBracketPointsText(text);
+      assert.strictEqual(viaWebhook.posted, true);
+      assert.strictEqual(viaWebhook.target, 'webhook');
+      assert.ok(captured && captured.url.endsWith('/token123'));
+      const webhookBody = JSON.parse(captured.body);
+      assert.ok(webhookBody.content.startsWith('Group A\nFATE 4 W - 2 L - 6 MP'));
+      assert.deepStrictEqual(webhookBody.allowed_mentions, { parse: [] });
+
+      // Uses the dedicated channel through the bot when configured.
+      process.env.BRACKET_POINTS_CHANNEL_ID = '1535885558113501194';
+      process.env.DISCORD_TOKEN = 'Bot test-token';
+      captured = null;
+      const viaChannel = await rules.postBracketPointsText('Group A\nFATE 1 W - 0 L - 1 MP - **+5 DIFF** - 100% WIN');
+      assert.strictEqual(viaChannel.posted, true);
+      assert.strictEqual(viaChannel.target, 'channel');
+      assert.ok(captured && captured.url.endsWith('/channels/1535885558113501194/messages'));
+      assert.strictEqual(captured.headers.Authorization, 'Bot test-token');
+      assert.strictEqual(rules.getBracketPointsChannelId(), '1535885558113501194');
+      assert.strictEqual(rules.hasBracketPointsTarget(), true);
+    } finally {
+      global.fetch = originalFetch;
+      if (savedEnv.webhook === undefined) delete process.env.MATCH_WEBHOOK_URL;
+      else process.env.MATCH_WEBHOOK_URL = savedEnv.webhook;
+      if (savedEnv.channel === undefined) delete process.env.BRACKET_POINTS_CHANNEL_ID;
+      else process.env.BRACKET_POINTS_CHANNEL_ID = savedEnv.channel;
+      if (savedEnv.token === undefined) delete process.env.DISCORD_TOKEN;
+      else process.env.DISCORD_TOKEN = savedEnv.token;
+    }
   }
 
   // ---------------------------------------------------------------- Sova announcement season/apps sync

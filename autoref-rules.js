@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const league = require('./league');
+const bracketPoints = require('./bracket-points');
 
 const DISCORD_API = 'https://discord.com/api/v10';
 const GUILD_CACHE_MS = 2 * 60 * 1000;
@@ -1080,6 +1081,78 @@ async function postMatchWebhook(report, overrideUrl) {
   }
 }
 
+// ---------------------------------------------------------------- bracket points posting
+
+function getBracketPointsChannelId() {
+  const saved = String(loadSettings().bracketPointsChannelId || '').trim();
+  const id = saved || envValue('BRACKET_POINTS_CHANNEL_ID');
+  return /^\d{5,25}$/.test(id) ? id : '';
+}
+
+function hasBracketPointsTarget() {
+  return Boolean(getBracketPointsChannelId() || getWebhookUrl());
+}
+
+async function postBracketPointsWebhook(url, content) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content, allowed_mentions: { parse: [] } }),
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      const text = (await response.text().catch(() => '')).slice(0, 200);
+      throw new Error(`webhook HTTP ${response.status}${text ? `: ${text}` : ''}`);
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Posts the formatted group tables after a match report. Uses the Discord bot
+ * in BRACKET_POINTS_CHANNEL_ID when configured, otherwise follows the match
+ * result webhook so both messages land in the same channel.
+ */
+async function postBracketPointsText(text) {
+  const content = String(text || '').trim();
+  if (!content) return { configured: false, posted: false, error: 'No bracket points to post.' };
+  const channelId = getBracketPointsChannelId();
+  const webhookUrl = getWebhookUrl();
+  const canUseChannel = Boolean(channelId && getDiscordToken());
+  if (!canUseChannel && !webhookUrl) {
+    return {
+      configured: Boolean(channelId || webhookUrl),
+      posted: false,
+      error: 'No Discord channel or match webhook is available for bracket points.',
+    };
+  }
+  const chunks = bracketPoints.splitDiscordContent(content);
+  try {
+    for (const chunk of chunks) {
+      if (canUseChannel) {
+        await discordRestRetry('POST', `/channels/${channelId}/messages`, {
+          content: chunk,
+          allowed_mentions: { parse: [] },
+        });
+      } else {
+        await postBracketPointsWebhook(webhookUrl, chunk);
+      }
+    }
+    console.log(`[bracket-points] Posted group table (${chunks.length} message${chunks.length === 1 ? '' : 's'}).`);
+    return { configured: true, posted: true, target: canUseChannel ? 'channel' : 'webhook', messages: chunks.length };
+  } catch (err) {
+    const message = err && err.name === 'AbortError'
+      ? 'bracket points request timed out'
+      : ((err && err.message) || String(err));
+    console.warn('[bracket-points] Could not post group table:', message);
+    return { configured: true, posted: false, error: message };
+  }
+}
+
 // ---------------------------------------------------------------- cheating clip webhook
 
 function getCheatWebhookUrl() {
@@ -1321,6 +1394,9 @@ module.exports = {
   formatMatchWebhook,
   buildWebhookPayload,
   postMatchWebhook,
+  getBracketPointsChannelId,
+  hasBracketPointsTarget,
+  postBracketPointsText,
   getCheatWebhookUrl,
   describeCheatWebhook,
   hasCheatWebhook,

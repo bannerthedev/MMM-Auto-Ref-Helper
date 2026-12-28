@@ -8,6 +8,7 @@
   "timeCapSeconds": 240,
   "timeCap": "4:00",
   "format": "Team-wide Tag",
+  "groups": [],
   "teamCount": 28,
   "retiredTeamCount": 62,
   "retired": [

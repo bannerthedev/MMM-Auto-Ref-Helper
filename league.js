@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const announcementSync = require('./announcement-sync');
 const bracketSync = require('./bracket-sync');
+const bracketPoints = require('./bracket-points');
 const rankings = require('./rankings');
 
 const LEAGUE_FILE = path.join(__dirname, 'data', 'league.json');
@@ -246,6 +247,9 @@ function buildLive(raw, options = {}) {
   const discordTeams = roleTeams
     .map((role) => ({ id: role && role.id ? String(role.id) : '', name: String(role && role.name || '').trim() }))
     .filter((role) => role.name);
+  // Bracket points (group stage) stay empty until real teams are assigned in
+  // data/league.json, so existing views are unchanged in the meantime.
+  const groups = bracketPoints.buildGroups(raw.groups, teams);
   const live = {
     syncedAt: options.now || new Date().toISOString(),
     updatedAt,
@@ -270,6 +274,8 @@ function buildLive(raw, options = {}) {
     updatedAt: updatedAt || new Date().toISOString(),
     teams,
     standings,
+    groups,
+    bracketPointsFormula: 'WIN % = Wins / Matches Played x 100',
     teamRankings: teamRankings.list.map((row) => ({
       name: row.name,
       globalRank: row.globalRank,
@@ -360,6 +366,31 @@ function buildLeagueEmbed(view = 'overview', source) {
       ...base,
       title: `${league.season} — Standings`,
       description: trimToLimit(shown, MAX_TEAM_FIELD, 'standings') + extra,
+    };
+  }
+
+  if (selected === 'bracketpoints' || selected === 'bracket-points' || selected === 'bracket points') {
+    const groups = Array.isArray(league.groups) ? league.groups : [];
+    if (!groups.length) {
+      return {
+        ...base,
+        title: `${league.season} — Bracket Points`,
+        description: 'No bracket groups have been assigned yet. Add team lists to data/league.json once the groups are set.',
+      };
+    }
+    const fields = groups.map((group) => {
+      const rows = bracketPoints.formatGroupBlock(group).split('\n').slice(1).join('\n');
+      return {
+        name: group.name || 'Group',
+        value: rows.length > MAX_TEAM_FIELD ? `${rows.slice(0, MAX_TEAM_FIELD - 1)}…` : rows,
+        inline: false,
+      };
+    });
+    return {
+      ...base,
+      title: `${league.season} — Bracket Points`,
+      description: 'WIN % = Wins / Matches Played x 100. A 0%* shows no matches played yet.',
+      fields,
     };
   }
 

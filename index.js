@@ -470,6 +470,7 @@ const autorefCommand = new SlashCommandBuilder()
             { name: 'Teams', value: 'teams' },
             { name: 'Standings', value: 'standings' },
             { name: 'Bracket', value: 'bracket' },
+            { name: 'Bracket points', value: 'bracketpoints' },
           ),
       ),
   );

@@ -22,6 +22,7 @@ Set these Railway variables:
 
 - `CHEAT_WEBHOOK_URL` - optional Discord webhook URL for automatic cheating evidence clips (server-side only; never returned by the API or health check). When set, AutoRef posts the clip with the exact message `@admin Do you guys think this is cheating?`.
 - `MATCH_WEBHOOK_URL` - optional Discord webhook URL for completed match results. Can also be set in Discord with `/autoref webhook url:<url>`.
+- `BRACKET_POINTS_CHANNEL_ID` - optional Discord channel ID where the bot auto-posts the bracket-points group tables after each completed match. If unset, the tables are posted through the match result webhook (same channel as the match result).
 - `SCRIM_CHANNEL_ID` - optional channel ID for the new-room notice; defaults to the guild's `#scrims` channel.
 - `AUTOREF_BANS_FILE` / `AUTOREF_SETTINGS_FILE` - optional paths for `data/autoref-bans.json` and `data/autoref-settings.json`.
 
@@ -74,6 +75,28 @@ The bot reads the newest message containing a URL in the Discord `game-schedules
 The bot scans the latest 50 messages on startup (so messages posted while offline are picked up), updates immediately when a new message with a URL arrives, and ignores attachment-only messages. The latest URL and its source message metadata are persisted in `TEAM_STATS_FILE` as `bracketLink`. For Bracket HQ links (`https://brackethq.com/b/...`), the helper also fetches and parses the public bracket page server-side into structured Winners/Losers/Grand Finals rounds and matches, persisted as `bracketData` in `TEAM_STATS_FILE`. The website renders those rounds natively in its Winners, Losers, and Grand Finals tabs; the "Open bracket" link remains as a fallback if the page cannot be parsed yet. Parsed data is refreshed on the same interval and whenever a new link is posted.
 
 `/public/league` exposes top-level `bracketUrl`, `bracketLink`, and `bracketData`, `/public/bracket` exposes `url`/`link`/`data`/`bracket`, `/public/season` includes `bracketUrl`/`bracketLink`/`bracketData`, and `/health` includes `league.bracketUrl`, `league.bracketResolved`, and a compact `league.bracketData` summary. The site's static placeholder bracket remains as a fallback if no URL or parsed bracket data is available.
+
+### Bracket points (group standings)
+
+Group stage tables are ready but stay hidden and do not auto-post until real teams are assigned. Add groups to `data/league.json` (top-level `groups`, array of `{ "name": "Group A", "teams": ["Team One", ...] }`, or an object map such as `{ "Group A": ["Team One", ...] }`):
+
+```json
+"groups": [
+  { "name": "Group A", "teams": ["Team One", "Team Two"] }
+]
+```
+
+With `"groups": []` (the current default) team standings and bracket pages keep their existing layout. Once teams are listed, `/public/league` exposes a top-level `groups` array of sorted tables and the website shows the group tables on both Standings and Bracket. Records come from the live team records, so group tables update as AutoRef match reports update W/L, MP, and DIFF. WIN % = Wins / Matches Played × 100, shown with one decimal when needed and `0%*` when no matches have been played.
+
+The bot auto-posts the group tables after every completed match report (separate from, and after, the match result webhook message, which keeps its exact format). By default it posts through the configured match webhook channel; set `BRACKET_POINTS_CHANNEL_ID` to post to a different channel through the bot instead. Example Discord line format:
+
+```
+Group A
+FATE 4 W - 2 L - 6 MP - **+9 DIFF** - 66.7% WIN
+Pure 2 W - 3 L - 5 MP - **-4 DIFF** - 40% WIN
+```
+
+`/autoref league view:Bracket points` shows the same tables in Discord.
 
 ### Player stats sync
 

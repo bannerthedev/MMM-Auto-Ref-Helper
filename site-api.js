@@ -12,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const league = require('./league');
 const liveLeague = require('./live-league');
+const bracketPoints = require('./bracket-points');
 const autorefRules = require('./autoref-rules');
 const rankings = require('./rankings');
 
@@ -42,6 +43,28 @@ function numOrNull(value) {
   if (value === null || value === undefined || value === '') return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
+}
+
+function hasConfiguredBracketGroups() {
+  const raw = league.load();
+  return Boolean(raw && bracketPoints.normalizeGroups(raw.groups).length);
+}
+
+/**
+ * After a completed match updates team records, post the group tables. Groups
+ * stay hidden/disabled until real teams are assigned in data/league.json, so
+ * this is a no-op for the current league. The match webhook message itself is
+ * sent separately and keeps its exact format.
+ */
+async function postBracketPointsForMatch() {
+  if (!hasConfiguredBracketGroups()) return { configured: false, posted: false };
+  let live = null;
+  try { live = await liveLeague.getLiveLeague(); } catch (err) { live = null; }
+  const groups = live && Array.isArray(live.groups) ? live.groups : [];
+  const text = groups.length ? bracketPoints.formatBracketPoints(groups) : '';
+  if (!text) return { configured: false, posted: false };
+  const result = await autorefRules.postBracketPointsText(text);
+  return { configured: true, posted: Boolean(result.posted), error: result.error || '' };
 }
 
 function normalizeTeamEntry(entry) {
@@ -1533,6 +1556,26 @@ async function handleSiteApi(req, res, deps) {
         }
         saveStats();
       }
+      let bracketPointsPosted = Boolean(previous.bracketPointsPosted);
+      let bracketPointsError = previous.bracketPointsError || '';
+      if (body.complete !== false && !bracketPointsPosted && !previous.bracketPointsInFlight) {
+        previous.bracketPointsInFlight = true;
+        const bp = await postBracketPointsForMatch();
+        previous.bracketPointsInFlight = false;
+        if (bp.configured) {
+          previous.bracketPointsConfigured = true;
+          previous.bracketPointsPosted = Boolean(bp.posted);
+          bracketPointsPosted = Boolean(bp.posted);
+          if (bp.error) {
+            bracketPointsError = bp.error;
+            previous.bracketPointsError = bp.error;
+          } else {
+            delete previous.bracketPointsError;
+            bracketPointsError = '';
+          }
+          saveStats();
+        }
+      }
       sendJson(res, 200, {
         ok: true,
         duplicate: true,
@@ -1545,6 +1588,9 @@ async function handleSiteApi(req, res, deps) {
         webhookConfigured: autorefRules.hasMatchWebhook(),
         webhookPosted,
         ...(webhookError ? { webhookError } : {}),
+        bracketPointsConfigured: Boolean(previous.bracketPointsConfigured),
+        bracketPointsPosted,
+        ...(bracketPointsError ? { bracketPointsError } : {}),
       }, req);
       return true;
     }
@@ -1626,6 +1672,9 @@ async function handleSiteApi(req, res, deps) {
       webhookConfigured: autorefRules.hasMatchWebhook(),
       webhookPosted: false,
       webhookInFlight: false,
+      bracketPointsConfigured: false,
+      bracketPointsPosted: false,
+      bracketPointsInFlight: false,
     };
     processedMatches.set(matchId, summary);
     while (processedMatches.size > 200) {
@@ -1644,6 +1693,17 @@ async function handleSiteApi(req, res, deps) {
       console.warn(`[webhook] Match report ${matchId} is complete, but no match webhook is configured.`);
     }
 
+    if (body.complete !== false && !summary.bracketPointsPosted) {
+      summary.bracketPointsInFlight = true;
+      const bp = await postBracketPointsForMatch();
+      summary.bracketPointsInFlight = false;
+      if (bp.configured) {
+        summary.bracketPointsConfigured = true;
+        summary.bracketPointsPosted = Boolean(bp.posted);
+        if (bp.error) summary.bracketPointsError = bp.error;
+      }
+    }
+
     const saved = saveStats();
     console.log(`[stats] Match report ${matchId}: matched ${matched.length}/${entries.length}, updated ${updatedIds.size}, unmatched ${unmatched.length}.`);
     sendJson(res, 200, {
@@ -1659,6 +1719,9 @@ async function handleSiteApi(req, res, deps) {
       webhookConfigured: summary.webhookConfigured,
       webhookPosted: Boolean(summary.webhookPosted),
       ...(summary.webhookError ? { webhookError: summary.webhookError } : {}),
+      bracketPointsConfigured: Boolean(summary.bracketPointsConfigured),
+      bracketPointsPosted: Boolean(summary.bracketPointsPosted),
+      ...(summary.bracketPointsError ? { bracketPointsError: summary.bracketPointsError } : {}),
       ...(saved ? {} : { warning: 'Stats saved in memory only; set PLAYER_STATS_FILE to a persistent volume.' }),
     }, req);
     return true;
