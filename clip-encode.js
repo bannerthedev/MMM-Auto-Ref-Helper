@@ -1,9 +1,9 @@
 // Encodes AutoRef cheating clip frames without any npm dependencies.
 //
-// The plugin sends one byte per pixel (RGB332 palette indices, top row first) so the
-// local agent can turn the frames into either an MP4 with FFmpeg (when available)
-// or an animated GIF using the built-in encoder below. No secret or network access
-// lives here.
+// The plugin sends raw frames top row first: RGB565 (2 bytes/pixel little-endian) for
+// full-colour MP4 clips, or legacy RGB332 palette indices (1 byte/pixel) which the
+// built-in GIF encoder also understands. MP4 clips use FFmpeg; GIF is only kept for
+// explicit test/legacy fallbacks. No secret or network access lives here.
 
 const fs = require('fs');
 const os = require('os');
@@ -28,14 +28,28 @@ for (let i = 0; i < 256; i++) {
   RGB332_PALETTE[i * 3 + 2] = Math.round((b * 255) / 3);
 }
 
-function validateFrames(frames, width, height) {
+function bytesPerPixel(frameFormat) {
+  const format = String(frameFormat || 'rgb332').toLowerCase();
+  if (format === 'rgb332') return 1;
+  if (format === 'rgb565') return 2;
+  throw new Error('Unsupported clip frame format: ' + frameFormat);
+}
+
+function normalizeFrameFormat(frameFormat) {
+  const format = String(frameFormat || 'rgb332').toLowerCase();
+  bytesPerPixel(format);
+  return format;
+}
+
+function validateFrames(frames, width, height, frameFormat = 'rgb332') {
   if (!Array.isArray(frames) || !frames.length) throw new Error('No clip frames.');
   if (!Number.isInteger(width) || !Number.isInteger(height) ||
       width < 16 || height < 16 || width > 960 || height > 540 ||
       (width % 2) !== 0 || (height % 2) !== 0) {
     throw new Error('Invalid clip dimensions.');
   }
-  const expected = width * height;
+  const format = normalizeFrameFormat(frameFormat);
+  const expected = width * height * bytesPerPixel(format);
   for (let i = 0; i < frames.length; i++) {
     if (!Buffer.isBuffer(frames[i]) || frames[i].length !== expected)
       throw new Error(`Frame ${i} has the wrong size.`);
@@ -58,6 +72,34 @@ function expandRgb332(frames, width, height) {
     }
   }
   return out;
+}
+
+/** Expands little-endian RGB565 frames into a contiguous top-down RGB24 buffer. */
+function expandRgb565(frames, width, height) {
+  validateFrames(frames, width, height, 'rgb565');
+  const pixels = width * height;
+  const out = Buffer.allocUnsafe(pixels * 3 * frames.length);
+  let offset = 0;
+  for (let f = 0; f < frames.length; f++) {
+    const frame = frames[f];
+    for (let i = 0; i < pixels; i++) {
+      const v = frame[i * 2] | (frame[i * 2 + 1] << 8);
+      const r5 = (v >> 11) & 0x1f;
+      const g6 = (v >> 5) & 0x3f;
+      const b5 = v & 0x1f;
+      // Replicate the high bits into the low bits so full-scale maps to 255.
+      out[offset++] = (r5 << 3) | (r5 >> 2);
+      out[offset++] = (g6 << 2) | (g6 >> 4);
+      out[offset++] = (b5 << 3) | (b5 >> 2);
+    }
+  }
+  return out;
+}
+
+function expandFrames(frames, width, height, frameFormat = 'rgb332') {
+  const format = normalizeFrameFormat(frameFormat);
+  if (format === 'rgb565') return expandRgb565(frames, width, height);
+  return expandRgb332(frames, width, height);
 }
 
 function lzwEncode(pixels) {
@@ -220,9 +262,9 @@ function resetFfmpegCache() {
 }
 
 /** Runs FFmpeg to make a browser/Discord-friendly H.264 MP4; resolves null on failure. */
-function encodeMp4(frames, width, height, fps, ffmpegPath) {
-  validateFrames(frames, width, height);
-  const raw = expandRgb332(frames, width, height);
+function encodeMp4(frames, width, height, fps, ffmpegPath, frameFormat = 'rgb332') {
+  validateFrames(frames, width, height, frameFormat);
+  const raw = expandFrames(frames, width, height, frameFormat);
   const ffmpeg = ffmpegPath || findFfmpeg();
   if (!ffmpeg) return Promise.resolve(null);
 
@@ -252,8 +294,10 @@ function encodeMp4(frames, width, height, fps, ffmpegPath) {
         '-an',
         '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p',
         '-c:v', 'libx264',
-        '-preset', 'veryfast',
-        '-crf', '23',
+        '-preset', 'medium',
+        '-crf', '18',
+        '-profile:v', 'high',
+        '-level', '4.0',
         '-movflags', '+faststart',
         outputPath,
       ], {
@@ -299,8 +343,9 @@ function encodeMp4(frames, width, height, fps, ffmpegPath) {
  * so clips are never uploaded as animated GIFs.
  */
 async function encodeClip(frames, width, height, fps, options = {}) {
-  validateFrames(frames, width, height);
-  const allowGif = options.allowGif === true;
+  const frameFormat = normalizeFrameFormat(options.frameFormat || 'rgb332');
+  validateFrames(frames, width, height, frameFormat);
+  const allowGif = options.allowGif === true && frameFormat === 'rgb332';
   const ffmpeg = options.forceGif ? '' : (options.ffmpegPath || findFfmpeg());
   if (!ffmpeg) {
     if (allowGif) {
@@ -314,7 +359,7 @@ async function encodeClip(frames, width, height, fps, options = {}) {
     throw new Error('FFmpeg is required to encode MP4 cheat clips.');
   }
   try {
-    const mp4 = await encodeMp4(frames, width, height, fps, ffmpeg);
+    const mp4 = await encodeMp4(frames, width, height, fps, ffmpeg, frameFormat);
     if (mp4 && mp4.length > 100) {
       return { buffer: mp4, ext: 'mp4', contentType: 'video/mp4', encoder: 'ffmpeg' };
     }
@@ -333,8 +378,12 @@ async function encodeClip(frames, width, height, fps, options = {}) {
 
 module.exports = {
   RGB332_PALETTE,
+  bytesPerPixel,
+  normalizeFrameFormat,
   validateFrames,
   expandRgb332,
+  expandRgb565,
+  expandFrames,
   lzwEncode,
   encodeGif,
   findFfmpeg,

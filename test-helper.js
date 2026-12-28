@@ -302,16 +302,36 @@ const rules = require('./autoref-rules');
     assert.strictEqual(gif[gif.length - 1], 0x3b, 'GIF trailer');
     assert.ok(gif.includes(Buffer.from('NETSCAPE2.0', 'ascii')), 'looping extension');
     assert.strictEqual(clipEncode.RGB332_PALETTE.length, 768);
-    // 160x90 clip from the plugin scale is valid too.
-    const pluginW = 384, pluginH = 216;
+    // Full-size 640x360 RGB565 clip from the plugin is accepted by validation/encoding.
+    const pluginW = 640, pluginH = 360;
     const pluginFrames = [];
-    for (let f = 0; f < 5; f++) {
-      const frame = Buffer.alloc(pluginW * pluginH);
-      for (let i = 0; i < frame.length; i++) frame[i] = (i + f * 31) & 255;
+    for (let f = 0; f < 2; f++) {
+      const frame = Buffer.alloc(pluginW * pluginH * 2);
+      for (let i = 0; i < pluginW * pluginH; i++) {
+        const v = ((i + f * 37) * 131) & 0xffff;
+        frame[i * 2] = v & 0xff;
+        frame[i * 2 + 1] = v >> 8;
+      }
       pluginFrames.push(frame);
     }
-    const pluginGif = clipEncode.encodeGif(pluginFrames, pluginW, pluginH, 5);
-    assert.ok(pluginGif.length > 1000);
+    clipEncode.validateFrames(pluginFrames, pluginW, pluginH, 'rgb565');
+    assert.throws(() => clipEncode.validateFrames(pluginFrames, pluginW, pluginH), /wrong size/);
+    // 640x360*80 RGB565 frames stay under the agent's 48 MiB raw-frame cap.
+    assert.ok(640 * 360 * 2 * 80 <= 48 * 1024 * 1024);
+    assert.ok(640 * 360 * 80 <= 24 * 1024 * 1024);
+    const red565 = Buffer.alloc(w * h * 2);
+    for (let i = 0; i < w * h; i++) { red565[i * 2] = 0x00; red565[i * 2 + 1] = 0xf8; }
+    const redRgb = clipEncode.expandRgb565([red565], w, h);
+    assert.strictEqual(redRgb.length, w * h * 3);
+    assert.deepStrictEqual([redRgb[0], redRgb[1], redRgb[2]], [255, 0, 0]);
+    const green565 = Buffer.alloc(w * h * 2);
+    for (let i = 0; i < w * h; i++) { green565[i * 2] = 0xe0; green565[i * 2 + 1] = 0x07; }
+    const greenRgb = clipEncode.expandRgb565([green565], w, h);
+    assert.deepStrictEqual([greenRgb[0], greenRgb[1], greenRgb[2]], [0, 255, 0]);
+    assert.throws(() => clipEncode.validateFrames(pluginFrames, pluginW, pluginH, 'rgb999'), /Unsupported/);
+    // Legacy RGB332 frames still expand and encode to GIF for backwards compatibility.
+    const pluginGif = clipEncode.encodeGif([frameA, frameB], w, h, 10);
+    assert.ok(pluginGif.length > 200);
     assert.strictEqual(pluginGif[pluginGif.length - 1], 0x3b);
     assert.throws(() => clipEncode.encodeGif([Buffer.alloc(4)], w, h, 5), /wrong size/);
     assert.throws(() => clipEncode.validateFrames([frameA], 17, 16), /dimensions/);
@@ -319,6 +339,10 @@ const rules = require('./autoref-rules');
     // The agent must never fall back to GIF when FFmpeg is unavailable.
     await assert.rejects(
       () => clipEncode.encodeClip([frameA], w, h, 5, { forceGif: true }),
+      /FFmpeg is required/,
+    );
+    await assert.rejects(
+      () => clipEncode.encodeClip([red565], w, h, 5, { forceGif: true, allowGif: true, frameFormat: 'rgb565' }),
       /FFmpeg is required/,
     );
     const explicitGif = await clipEncode.encodeClip([frameA], w, h, 5, { forceGif: true, allowGif: true });

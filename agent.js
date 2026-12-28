@@ -24,9 +24,10 @@ const HOST = '127.0.0.1';
 const PORT = Number(process.env.LOCAL_PORT) || 38471;
 const POLL_MS = 1000;
 const PLUGIN_ONLINE_WINDOW_MS = 5000;
-const CHEAT_CLIP_BODY_LIMIT = 12 * 1024 * 1024;
+// Plugin clips are 640x360 RGB565 at 10 fps (up to 80 frames = ~36.9 MB raw, ~49.2 MB base64).
+const CHEAT_CLIP_BODY_LIMIT = 64 * 1024 * 1024;
 const CHEAT_CLIP_MAX_FRAMES = 80;
-const CHEAT_CLIP_MAX_RAW_BYTES = 8 * 1024 * 1024;
+const CHEAT_CLIP_MAX_RAW_BYTES = 48 * 1024 * 1024;
 
 if (!BOT_URL || !/^https?:\/\//i.test(BOT_URL)) {
   console.error('Missing RAILWAY_URL (or BOT_URL), e.g. https://your-bot.up.railway.app');
@@ -186,7 +187,12 @@ function decodeCheatClipPayload(payload) {
     throw Object.assign(new Error('Cheat clip frame count is invalid.'), { status: 400 });
   }
 
-  const expected = width * height;
+  const frameFormat = payload.frameFormat
+    ? String(payload.frameFormat).trim().toLowerCase()
+    : 'rgb332';
+  if (frameFormat !== 'rgb332' && frameFormat !== 'rgb565')
+    throw Object.assign(new Error('Unsupported cheat clip frame format.'), { status: 400 });
+  const expected = width * height * (frameFormat === 'rgb565' ? 2 : 1);
   const maxEncodedLength = Math.ceil(expected / 3) * 4 + 4;
   const frames = [];
   let totalBytes = 0;
@@ -214,6 +220,7 @@ function decodeCheatClipPayload(payload) {
     width,
     height,
     fps,
+    frameFormat,
     frames,
     player: cleanAgentText(payload.player, 80) || 'Unknown Player',
     reasons,
@@ -254,7 +261,9 @@ async function forwardCheatClip(req, res) {
 
   let encoded;
   try {
-    encoded = await clipEncode.encodeClip(clip.frames, clip.width, clip.height, clip.fps);
+    encoded = await clipEncode.encodeClip(clip.frames, clip.width, clip.height, clip.fps, {
+      frameFormat: clip.frameFormat,
+    });
   } catch (err) {
     const message = err && err.message ? err.message : String(err);
     console.warn('[agent] Could not encode cheat clip as MP4:', message);
@@ -285,7 +294,7 @@ async function forwardCheatClip(req, res) {
     fps: clip.fps,
     width: clip.width,
     height: clip.height,
-    frameFormat: 'rgb332',
+    frameFormat: clip.frameFormat,
     encoder: encoded.encoder,
   };
   const forwardBody = JSON.stringify({
