@@ -7,6 +7,7 @@ const { STEAM_URI, isGorillaTagOutputRunning, gorillaTagRunning } = require('./g
 const rules = require('./autoref-rules');
 const league = require('./league');
 const liveLeague = require('./live-league');
+const announcementSync = require('./announcement-sync');
 const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./autoref-status');
 
 (async () => {
@@ -509,6 +510,132 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     }, 'match-1', '2026-12-28T01:05:00.000Z');
     assert.strictEqual(duplicate.duplicate, true);
     assert.strictEqual(state.teams[league.normalizeTeamKey('FATE')].wins, 1, 'duplicate report is not double counted');
+  }
+
+  // ---------------------------------------------------------------- Sova announcement season/apps sync
+  {
+    const SOVA = announcementSync.SOVA_USER_ID;
+    assert.strictEqual(announcementSync.toRoman(11), 'XI');
+    assert.strictEqual(announcementSync.fromRoman('XI'), 11);
+    assert.strictEqual(announcementSync.fromRoman('IIII'), null);
+    assert.deepStrictEqual(announcementSync.parseSeasonMention('SZN 11 starts now'), {
+      seasonNumber: 11, seasonRoman: 'XI', season: 'Season 11',
+    });
+    assert.deepStrictEqual(announcementSync.parseSeasonMention('Season XI is here'), {
+      seasonNumber: 11, seasonRoman: 'XI', season: 'Season 11',
+    });
+    assert.strictEqual(announcementSync.parseSeasonMention('No season mentioned here'), null);
+
+    const base = {
+      authorId: SOVA,
+      channelId: '1338475858532237312', // #announcements
+      currentSeasonNumber: 10,
+      sourceMessageId: 'msg-new-1',
+      minTimestamp: 1000000,
+      messageTimestamp: 2000000,
+    };
+    // Historical Sova message mentioning planning Season 11 must not switch.
+    const old = announcementSync.analyzeSovaMessage({
+      ...base,
+      content: 'Because me and the staff have already planned how MMM season 11 is going to happen and go',
+      messageTimestamp: 999000,
+    });
+    assert.strictEqual(old.season, null);
+    // Wrong author and non-announcement channels never switch the season.
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...base, authorId: '123456789012345678', content: 'SZN 11 starts now',
+    }).season, null);
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...base, channelId: '999999999999999999', channelName: 'general', content: 'SZN 11 starts now',
+    }).season, null);
+    // Equal or older seasons do not move the season backwards.
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...base, content: 'Season 10 concludes today', currentSeasonNumber: 10,
+    }).season, null);
+    const season11 = announcementSync.analyzeSovaMessage({
+      ...base, content: 'SZN 11 is officially live!',
+    });
+    assert.ok(season11.season);
+    assert.strictEqual(season11.season.season, 'Season 11');
+    assert.strictEqual(season11.season.seasonNumber, 11);
+    assert.strictEqual(season11.season.seasonRoman, 'XI');
+    assert.strictEqual(season11.season.sourceMessageId, 'msg-new-1');
+    assert.strictEqual(season11.season.announcedBy, SOVA);
+
+    const appBase = {
+      authorId: SOVA,
+      channelId: '1361085463317971094', // #applications
+      currentSeasonNumber: 10,
+      minTimestamp: 1000000,
+      messageTimestamp: 2000000,
+      sourceMessageId: 'app-1',
+    };
+    // Caster/staff apps are not team applications.
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...appBase, content: '@here New caster apps are finally here',
+    }).applications, null);
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...appBase, content: 'Staff applications are now open!',
+    }).applications, null);
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...appBase, content: 'TEAM APPLICATIONS ARE NOW OPEN!',
+    }).applications.status, 'open');
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...appBase, content: 'Team applications are closed.',
+    }).applications.status, 'closed');
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...appBase, content: 'Team applications for Season 11 are now closed.',
+    }).applications.status, 'closed');
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...appBase, content: 'Team applications are not open right now.',
+    }).applications.status, 'closed');
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...appBase, content: 'Team applications reopen Monday!',
+    }).applications.status, 'open');
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...appBase,
+      content: 'Team applications are open. Caster applications are closed.',
+    }).applications.status, 'open');
+    assert.strictEqual(announcementSync.analyzeSovaMessage({
+      ...appBase, content: 'Applications for teams are now open for Season 11.',
+    }).applications.status, 'open');
+
+    const rawLeague = league.load();
+    const state = liveLeague.normalizeState({});
+    assert.strictEqual(state.season, null);
+    assert.strictEqual(state.applications, null);
+    const seasonUpdate = liveLeague.applySeasonUpdateToState(state, season11.season, '2026-12-28T03:00:00.000Z');
+    assert.strictEqual(seasonUpdate.applied, true);
+    assert.strictEqual(state.season.seasonNumber, 11);
+    const duplicateSeason = liveLeague.applySeasonUpdateToState(state, season11.season, '2026-12-28T03:01:00.000Z');
+    assert.strictEqual(duplicateSeason.duplicate, true);
+    const olderSeason = liveLeague.applySeasonUpdateToState(state, {
+      seasonNumber: 9, season: 'Season 9', seasonRoman: 'IX', sourceMessageId: 'old',
+    });
+    assert.strictEqual(olderSeason.unchanged, true);
+    const closedUpdate = liveLeague.applyApplicationUpdateToState(state, {
+      status: 'closed',
+      updatedAt: '2026-12-28T03:02:00.000Z',
+      announcedBy: SOVA,
+      sourceMessageId: 'app-closed-1',
+    });
+    assert.strictEqual(closedUpdate.applied, true);
+    assert.strictEqual(closedUpdate.changed, true);
+    assert.strictEqual(state.applications.status, 'closed');
+
+    const persisted = liveLeague.normalizeState(JSON.parse(JSON.stringify(state)));
+    assert.strictEqual(persisted.season.seasonNumber, 11);
+    assert.strictEqual(persisted.applications.status, 'closed');
+    const built = league.buildLive(rawLeague, { teamStats: persisted });
+    assert.strictEqual(built.season, 'Season 11');
+    assert.strictEqual(built.seasonNumber, 11);
+    assert.strictEqual(built.seasonRoman, 'XI');
+    assert.strictEqual(built.applications.status, 'closed');
+    assert.strictEqual(league.seasonSummary(built).season, 'Season 11');
+    assert.strictEqual(league.seasonSummary(built).seasonRoman, 'XI');
+    const defaultBuilt = league.buildLive(rawLeague, { teamStats: {} });
+    assert.strictEqual(defaultBuilt.season, 'Season X');
+    assert.strictEqual(defaultBuilt.applications.status, 'open');
   }
 
   // ---------------------------------------------------------------- live AutoRef status

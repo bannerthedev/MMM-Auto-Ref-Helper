@@ -154,6 +154,15 @@ function blankPlayer(id) {
   };
 }
 
+function currentSeasonLabel() {
+  try {
+    const state = liveLeague.getTeamStats();
+    if (state && state.season && state.season.season) return state.season.season;
+  } catch (err) { /* fall back to the snapshot */ }
+  const leagueData = league.load();
+  return leagueData && leagueData.season ? leagueData.season : '';
+}
+
 function applyRecord(target, raw, id) {
   if (!raw || typeof raw !== 'object') return target;
   const record = target || blankPlayer(id);
@@ -473,8 +482,8 @@ function upsertRecord(raw, fallbackId) {
   const record = applyRecord(existing, raw, id);
   if (!record.name) record.name = record.username || 'MMM player';
   if (!record.season) {
-    const leagueData = league.load();
-    if (leagueData && leagueData.season) record.season = leagueData.season;
+    const season = currentSeasonLabel();
+    if (season) record.season = season;
   }
   mergeLeagueHistory(record);
   record.updatedAt = new Date().toISOString();
@@ -920,8 +929,8 @@ function autorefSessionSummary(session) {
 
 function applyMatchPlayer(record, entry, report) {
   if (!record.season) {
-    const leagueData = league.load();
-    if (leagueData && leagueData.season) record.season = leagueData.season;
+    const season = currentSeasonLabel();
+    if (season) record.season = season;
   }
   ensureMatchTeam(record, entry.team || '');
 

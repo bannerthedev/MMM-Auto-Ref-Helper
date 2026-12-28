@@ -4,6 +4,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const announcementSync = require('./announcement-sync');
 
 const LEAGUE_FILE = path.join(__dirname, 'data', 'league.json');
 const MAX_TEAM_FIELD = 1024;
@@ -200,6 +201,9 @@ function buildLive(raw, options = {}) {
     }));
 
   const updatedAt = latestIso([raw.updatedAt, stats.updatedAt, options.updatedAt]);
+  const seasonOverride = announcementSync.normalizeSeasonOverride(stats.season);
+  const applications = announcementSync.normalizeApplications(stats.applications)
+    || { status: 'open', updatedAt: '', announcedBy: '', sourceMessageId: '' };
   const discordTeams = roleTeams
     .map((role) => ({ id: role && role.id ? String(role.id) : '', name: String(role && role.name || '').trim() }))
     .filter((role) => role.name);
@@ -214,6 +218,12 @@ function buildLive(raw, options = {}) {
 
   return {
     ...raw,
+    ...(seasonOverride ? {
+      season: seasonOverride.season,
+      seasonNumber: seasonOverride.seasonNumber,
+      seasonRoman: seasonOverride.seasonRoman,
+    } : {}),
+    applications,
     updatedAt: updatedAt || new Date().toISOString(),
     teams,
     standings,

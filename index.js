@@ -19,6 +19,7 @@ const { nextCommand } = require('./command-state');
 const league = require('./league');
 const autorefRules = require('./autoref-rules');
 const liveLeague = require('./live-league');
+const announcementSync = require('./announcement-sync');
 const { createStatusTracker } = require('./autoref-status');
 const { handleSiteApi } = require('./site-api');
 
@@ -474,7 +475,59 @@ const autorefCommand = new SlashCommandBuilder()
 
 const commands = [autorefCommand.toJSON()];
 
-const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+  ],
+});
+
+// Never let replayed or historical messages (for example an old Sova post that
+// only mentions planning a future season) switch the live season/app status.
+const BOT_STARTED_AT = Date.now();
+const ANNOUNCEMENT_GRACE_MS = 10 * 60 * 1000;
+
+// Sova's Discord announcements switch the public league season and team
+// application availability. Only the configured owner user ID can trigger it.
+client.on(Events.MessageCreate, async (message) => {
+  if (!message || !message.author || message.author.bot) return;
+  try {
+    const state = liveLeague.getTeamStats();
+    const rawLeague = league.load();
+    const currentSeasonNumber = Number(
+      (state && state.season && state.season.seasonNumber)
+      || (rawLeague && rawLeague.seasonNumber)
+      || 0,
+    );
+    const analysis = announcementSync.analyzeSovaMessage({
+      authorId: message.author.id,
+      channelId: message.channel && message.channel.id,
+      channelName: message.channel && message.channel.name,
+      content: message.content || '',
+      embeds: message.embeds || [],
+      currentSeasonNumber,
+      sourceMessageId: message.id,
+      updatedAt: new Date(message.createdTimestamp || Date.now()).toISOString(),
+      messageTimestamp: Number(message.createdTimestamp) || 0,
+      minTimestamp: BOT_STARTED_AT - ANNOUNCEMENT_GRACE_MS,
+    });
+    if (analysis.season) {
+      const result = liveLeague.applySeasonUpdate(analysis.season);
+      if (result.applied) {
+        console.log(`[announcement] Season switched to ${result.season.season} (${result.season.seasonNumber}) from message ${message.id}.`);
+      }
+    }
+    if (analysis.applications) {
+      const result = liveLeague.applyApplicationUpdate(analysis.applications);
+      if (result.applied) {
+        console.log(`[announcement] Team applications marked ${result.applications.status} from message ${message.id}.`);
+      }
+    }
+  } catch (err) {
+    console.warn('[announcement] Could not sync Sova announcement:', err && err.message ? err.message : err);
+  }
+});
 
 client.once(Events.ClientReady, async (c) => {
   console.log(`[discord] Logged in as ${c.user.tag}`);
@@ -556,12 +609,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
         // guild can take longer than Discord's 3-second reply window.
         await interaction.deferReply();
 
-        const seasonInfo = league.seasonSummary();
+        let liveLeagueData = null;
+        try { liveLeagueData = await liveLeague.getLiveLeague(); } catch (err) { liveLeagueData = null; }
+        const seasonInfo = league.seasonSummary(liveLeagueData || undefined);
         const seasonLine = seasonInfo
           ? `\n${seasonInfo.season} · ${seasonInfo.format} · first to ${seasonInfo.matchTarget} · ${seasonInfo.timeCap} round cap`
           : '';
-        let liveLeagueData = null;
-        try { liveLeagueData = await liveLeague.getLiveLeague(); } catch (err) { liveLeagueData = null; }
         const activeNames = league.teamNames(liveLeagueData || undefined);
         let unknown = activeNames.length
           ? [team1, team2].filter((name) => !league.hasTeam(name, liveLeagueData || undefined))

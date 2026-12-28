@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const league = require('./league');
 const autorefRules = require('./autoref-rules');
+const announcementSync = require('./announcement-sync');
 
 function statsFile() {
   if (process.env.TEAM_STATS_FILE && process.env.TEAM_STATS_FILE.trim()) {
@@ -28,6 +29,8 @@ function blankState() {
     registeredTeams: [],
     appliedMatches: [],
     matchLog: [],
+    season: null,
+    applications: null,
   };
 }
 
@@ -67,6 +70,10 @@ function normalizeState(raw) {
   if (Array.isArray(raw.matchLog)) {
     state.matchLog = raw.matchLog.filter((entry) => entry && typeof entry === 'object').slice(-50);
   }
+  const season = announcementSync.normalizeSeasonOverride(raw.season);
+  if (season) state.season = season;
+  const applications = announcementSync.normalizeApplications(raw.applications);
+  if (applications) state.applications = applications;
   return state;
 }
 
@@ -218,6 +225,59 @@ function recordMatchTeams(report, matchId, now) {
   return result;
 }
 
+/** Pure state update for a Sova season announcement. */
+function applySeasonUpdateToState(store, update, now = new Date().toISOString()) {
+  if (!store || typeof store !== 'object') return { applied: false, reason: 'missing state' };
+  const parsed = announcementSync.normalizeSeasonOverride(update);
+  if (!parsed) return { applied: false, reason: 'invalid season update' };
+  const sourceId = parsed.sourceMessageId;
+  if (sourceId && store.season && store.season.sourceMessageId === sourceId) {
+    return { applied: false, duplicate: true, season: store.season };
+  }
+  const current = store.season ? Number(store.season.seasonNumber) || 0 : 0;
+  if (current && parsed.seasonNumber <= current) {
+    return { applied: false, unchanged: true, season: store.season };
+  }
+  const next = { ...parsed, updatedAt: parsed.updatedAt || now };
+  store.season = next;
+  return { applied: true, season: next };
+}
+
+/** Pure state update for a Sova team-applications announcement. */
+function applyApplicationUpdateToState(store, update, now = new Date().toISOString()) {
+  if (!store || typeof store !== 'object') return { applied: false, reason: 'missing state' };
+  const parsed = announcementSync.normalizeApplications(update);
+  if (!parsed) return { applied: false, reason: 'invalid applications update' };
+  const sourceId = parsed.sourceMessageId;
+  if (sourceId && store.applications && store.applications.sourceMessageId === sourceId) {
+    return { applied: false, duplicate: true, applications: store.applications };
+  }
+  const previous = store.applications ? store.applications.status : '';
+  const next = { ...parsed, updatedAt: parsed.updatedAt || now };
+  store.applications = next;
+  return { applied: true, changed: previous !== next.status, applications: next };
+}
+
+function applySeasonUpdate(update, now) {
+  ensureLoaded();
+  const result = applySeasonUpdateToState(state, update, now);
+  if (result.applied) {
+    const saved = saveTeamStats();
+    return { ...result, saved };
+  }
+  return result;
+}
+
+function applyApplicationUpdate(update, now) {
+  ensureLoaded();
+  const result = applyApplicationUpdateToState(state, update, now);
+  if (result.applied) {
+    const saved = saveTeamStats();
+    return { ...result, saved };
+  }
+  return result;
+}
+
 function registerTeam(rawName) {
   ensureLoaded();
   const name = cleanTeamName(rawName);
@@ -269,6 +329,10 @@ module.exports = {
   teamStatsFile,
   normalizeState,
   applyMatchToState,
+  applySeasonUpdateToState,
+  applyApplicationUpdateToState,
+  applySeasonUpdate,
+  applyApplicationUpdate,
   recordMatchTeams,
   registerTeam,
   getLiveLeague,
