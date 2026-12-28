@@ -611,6 +611,52 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.ok(healthBody.league.syncedAt);
   }
 
+  // ---------------------------------------------------------------- player portal role sync + match stats
+  {
+    const siteApi = require('./site-api');
+    const { _test } = siteApi;
+    const leagueData = league.load();
+    const mockRoles = [
+      { id: '1', name: '@everyone', position: 0 },
+      { id: '2', name: '——————-Team Roles——————-', position: 49 },
+      { id: '3', name: '——————- Misc Roles——————-', position: 31 },
+      { id: '4', name: 'FATE', position: 40 },
+      { id: '5', name: 'TEST', position: 1 },
+      { id: '6', name: 'Captain', position: 47 },
+      { id: '7', name: 'Head Caster', position: 64 },
+      { id: '8', name: 'Season 1 Champion', position: 22 },
+      { id: '9', name: 'Youtube Access', position: 71 },
+    ];
+    const names = (list) => list.map((role) => role.name);
+    assert.deepStrictEqual(names(_test.teamRolesForMember({ roles: ['4', '6'] }, mockRoles, leagueData, [])), ['FATE']);
+    assert.deepStrictEqual(names(_test.teamRolesForMember({ roles: ['5', '6', '7', '8', '9'] }, mockRoles, leagueData, [])), ['TEST']);
+    assert.deepStrictEqual(names(_test.teamRolesForMember({ roles: ['6', '7', '8', '9'] }, mockRoles, leagueData, [])), []);
+
+    const candidates = _test.buildMatchCandidates([
+      { id: '1101643714033623120', username: 'banner1234', globalName: '', nick: '', avatar: '', roles: ['5', '6'] },
+    ], mockRoles, leagueData);
+    const inGame = _test.resolveMatchPlayer({ gameName: 'TESTBANNER', team: 'TEST' }, candidates);
+    assert.ok(inGame && inGame.discordId === '1101643714033623120');
+    assert.strictEqual(inGame.teamMatch, true);
+    assert.ok(_test.resolveMatchPlayer({ gameName: 'BANNER1234', team: 'TEST' }, candidates));
+    assert.strictEqual(_test.resolveMatchPlayer({ gameName: 'RANDOMGUY', team: 'TEST' }, candidates), null);
+
+    const record = _test.blankPlayer('1101643714033623120');
+    record.username = 'banner1234';
+    _test.mergeLeagueHistory(record);
+    assert.ok(record.teamHistory.some((t) => t.name === 'Freaks' && t.retired && t.captain));
+    _test.applyMatchPlayer(record, {
+      team: 'TEST', tags: 3, longestRunSeconds: 142.5, runSeconds: 310, runRounds: 4, timeCaps: 1, wins: 1, losses: 0,
+    }, { winnerTeam: 'TEST', team1: 'TEST', team2: 'FATE' });
+    assert.strictEqual(record.team, 'TEST');
+    assert.strictEqual(record.totalTags, 3);
+    assert.strictEqual(record.longestRunSeconds, 142.5);
+    assert.strictEqual(record.timeCaps, 1);
+    assert.strictEqual(record.wins, 1);
+    assert.strictEqual(record.losses, 0);
+    assert.strictEqual(record.averageRunSeconds, 77.5);
+  }
+
   const running = await gorillaTagRunning();
   assert.strictEqual(typeof running, 'boolean');
 

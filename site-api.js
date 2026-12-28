@@ -428,6 +428,7 @@ function publicPlayer(record) {
     bracketPosition: record.bracketPosition,
     rank: record.rank,
     season: record.season || '',
+    statsRecorded: hasPublishedData(record),
     updatedAt: record.updatedAt || '',
   };
 }
@@ -495,12 +496,19 @@ function nonNegativeNumber(value) {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
+function addIdentityKeys(target, value) {
+  for (const form of autorefRules.keyForms(value)) {
+    if (form) target.add(form);
+  }
+  return target;
+}
+
 function playerNameKeys(player) {
   const gameName = String(player.gameName || player.name || '').trim();
   const team = String(player.team || player.currentTeam || '').trim();
   const keys = new Set();
   const full = normalizeKey(gameName);
-  if (full) keys.add(full);
+  if (full) addIdentityKeys(keys, gameName);
 
   const teamNames = new Set();
   if (team) teamNames.add(team);
@@ -513,12 +521,16 @@ function playerNameKeys(player) {
   for (const teamName of teamNames) {
     const teamKey = normalizeKey(teamName);
     if (!teamKey) continue;
-    if (full.startsWith(teamKey) && full.length > teamKey.length) keys.add(full.slice(teamKey.length));
-    if (full.endsWith(teamKey) && full.length > teamKey.length) keys.add(full.slice(0, full.length - teamKey.length));
+    if (full.startsWith(teamKey) && full.length > teamKey.length) {
+      addIdentityKeys(keys, full.slice(teamKey.length));
+    }
+    if (full.endsWith(teamKey) && full.length > teamKey.length) {
+      addIdentityKeys(keys, full.slice(0, full.length - teamKey.length));
+    }
     const teamTokens = String(teamName).split(/[^\p{L}\p{N}]+/u).filter(Boolean).map(normalizeKey);
     const tokens = gameName.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     const stripped = normalizeKey(tokens.filter((token) => !teamTokens.includes(normalizeKey(token))).join(''));
-    if (stripped && stripped !== full) keys.add(stripped);
+    if (stripped && stripped !== full) addIdentityKeys(keys, stripped);
   }
   return Array.from(keys).filter((key) => key.length > 0);
 }
@@ -549,6 +561,7 @@ async function loadGuildMembers() {
           globalName: String(user.global_name || user.globalName || ''),
           avatar: String(user.avatar || ''),
           nick: String(member.nick || ''),
+          roles: Array.isArray(member.roles) ? member.roles.map(String) : [],
         });
       }
       if (batch.length < 1000) break;
@@ -563,6 +576,204 @@ async function loadGuildMembers() {
     guildMemberCache = { at: Date.now(), list: [] };
     return [];
   }
+}
+
+const guildMemberDetailCache = new Map(); // userId -> { at, member }
+const GUILD_MEMBER_DETAIL_CACHE_MS = 60 * 1000;
+
+// Roles that are never a competitive team. Team roles are normally placed in the
+// "Team Roles" section, but brand-new team roles (for example a freshly created
+// Discord team role recognised by /autoref code) can sit anywhere on the list.
+const NON_TEAM_ROLE_KEYS = new Set([
+  'teamexecutive', 'captain', 'cocaptain', 'teamplayer',
+  'owner', 'coowner', 'serverowner', 'administrator', 'admin', 'moderator', 'trialmoderator',
+  'mmmmanager', 'mmmdeveloper', 'mmmoverseer', 'communitymanager', 'boardofdirectors',
+  'staff', 'headcaster', 'caster', 'headcommentator', 'commentator', 'referee', 'headreferee',
+  'seniorreferee', 'scrimreferee', 'checker', 'headchecker', 'eventhost', 'editor', 'partner',
+  'sponsor', 'serverbooster', 'booster', 'bronze', 'silver', 'gold', 'platinum', 'diamond',
+  'master', 'masterii', 'legend', 'emerald', 'amethyst', 'sapphire', 'iron', 'muted',
+  'timecapper', 'unborncaptain', 'thankyou', 'firstintheserver', 'youtubeaccess', 'imgperms',
+  'streamcord', 'discohookutils', 'antiraid', 'apexinnosponsor', 'pulsemanager', 'devisaura',
+  'mmmautorefhelper', 'mmmapphelper', 'moderationbot',
+]);
+
+function roleKey(role) {
+  return String((role && role.name) || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+function looksLikeTeamRole(role) {
+  if (!role || role.managed) return false;
+  const name = String(role.name || '').trim();
+  if (!name || name === '@everyone') return false;
+  const key = roleKey(role);
+  if (!key) return false;
+  if (/teamroles|miscroles/.test(key)) return false;
+  if (/(ping|access|perms)$/.test(key)) return false;
+  if (/^season\d+champion$/.test(key)) return false;
+  if (NON_TEAM_ROLE_KEYS.has(key)) return false;
+  return true;
+}
+
+function retiredLeagueKeys(leagueData) {
+  const data = leagueData || league.load() || {};
+  return new Set((Array.isArray(data.retired) ? data.retired : [])
+    .flatMap((entry) => [normalizeKey(entry && entry.name), normalizeKey(entry && (entry.tag || entry.abbr))])
+    .filter(Boolean));
+}
+
+function registeredTeamNames() {
+  try {
+    const stats = liveLeague.getTeamStats();
+    return (Array.isArray(stats.registeredTeams) ? stats.registeredTeams : [])
+      .map((entry) => String(entry && entry.name ? entry.name : entry || '').trim())
+      .filter(Boolean);
+  } catch (err) {
+    return [];
+  }
+}
+
+/**
+ * Team roles held by a Discord member. Authoritative teams (Team Roles section,
+ * known league teams, or live /autoref code teams) win; otherwise a brand-new
+ * Discord team role outside the section is accepted as the current team.
+ */
+function teamRolesForMember(member, roles, leagueData, registeredTeams) {
+  const roleList = Array.isArray(roles) ? roles : [];
+  const roleById = new Map(roleList.map((role) => [String((role && role.id) || ''), role]));
+  const heldIds = new Set((member && Array.isArray(member.roles) ? member.roles : []).map(String));
+  const held = Array.from(heldIds).map((id) => roleById.get(id)).filter(Boolean);
+  if (!held.length) return [];
+
+  const data = leagueData || league.load() || {};
+  const retired = retiredLeagueKeys(data);
+  const active = autorefRules.listTeamRoles(roleList, data);
+  const activeIds = new Set(active.map((role) => String(role.id)));
+  const activeKeys = new Set(active.map((role) => normalizeKey(role.name)).filter(Boolean));
+  const registeredKeys = new Set((registeredTeams || []).map((entry) => normalizeKey(entry)).filter(Boolean));
+  const knownKeys = new Set((Array.isArray(data.teams) ? data.teams : [])
+    .flatMap((team) => [normalizeKey(team && team.name), normalizeKey(team && (team.tag || team.abbr))])
+    .filter(Boolean));
+
+  const authoritative = held.filter((role) => {
+    const key = normalizeKey(role.name);
+    if (!key || retired.has(key)) return false;
+    return activeIds.has(String(role.id))
+      || activeKeys.has(key)
+      || registeredKeys.has(key)
+      || knownKeys.has(key);
+  });
+
+  let pool = authoritative;
+  if (!pool.length) {
+    pool = held.filter((role) => {
+      const key = normalizeKey(role.name);
+      return key && !retired.has(key) && looksLikeTeamRole(role);
+    });
+  }
+  return pool.slice().sort((a, b) => (
+    (Number(b.position) || 0) - (Number(a.position) || 0)
+    || String(a.name || '').localeCompare(String(b.name || ''))
+  ));
+}
+
+function memberHasCaptainRole(member, roles) {
+  const roleById = new Map((Array.isArray(roles) ? roles : [])
+    .map((role) => [String((role && role.id) || ''), role]));
+  const heldIds = Array.isArray(member && member.roles) ? member.roles.map(String) : [];
+  return heldIds.some((id) => roleKey(roleById.get(id)) === 'captain');
+}
+
+async function fetchGuildMember(userId) {
+  const key = String(userId || '');
+  if (!/^\d{5,25}$/.test(key)) return null;
+  const now = Date.now();
+  const cached = guildMemberDetailCache.get(key);
+  if (cached && now - cached.at < GUILD_MEMBER_DETAIL_CACHE_MS) return cached.member;
+  const token = String(process.env.DISCORD_TOKEN || '').trim().replace(/^Bot\s+/i, '');
+  const guildId = String(process.env.GUILD_ID || '').trim();
+  if (!token || !guildId) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const member = await discordFetch(`/guilds/${guildId}/members/${key}`, {
+      headers: { Authorization: `Bot ${token}` },
+      signal: controller.signal,
+    });
+    guildMemberDetailCache.set(key, { at: Date.now(), member });
+    return member;
+  } catch (err) {
+    if (err && err.status === 404) guildMemberDetailCache.set(key, { at: Date.now(), member: null });
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Derive the player's current team and active team history from their Discord
+ * team role. Discord is the source of truth for current team membership; match
+ * reports only add stats and match history on top of it.
+ */
+async function syncDiscordTeam(record) {
+  if (!record || !/^\d{5,25}$/.test(String(record.id || ''))) return record;
+  const member = await fetchGuildMember(record.id);
+  if (!member) return record;
+  let roles = [];
+  try { roles = await autorefRules.fetchGuildRolesCached(false); } catch (err) { roles = []; }
+  if (!Array.isArray(roles) || !roles.length) return record;
+  const leagueData = league.load();
+  const teamRoles = teamRolesForMember(member, roles, leagueData, registeredTeamNames());
+  if (!teamRoles.length) return record;
+
+  const current = teamRoles[0];
+  const teamName = String(current.name || '').trim();
+  if (!teamName) return record;
+  const captain = memberHasCaptainRole(member, roles);
+  const history = normalizeTeamHistory(record.teamHistory);
+  const key = normalizeKey(teamName);
+  let changed = false;
+
+  if (record.team !== teamName) {
+    record.team = teamName;
+    changed = true;
+  }
+  const existing = history.find((entry) => normalizeKey(entry.name) === key);
+  if (existing) {
+    if (captain && !existing.captain) {
+      existing.captain = true;
+      existing.role = existing.role || 'Captain';
+      changed = true;
+    }
+  } else {
+    history.push({
+      name: teamName,
+      tag: '',
+      role: captain ? 'Captain' : '',
+      captain,
+      retired: false,
+    });
+    changed = true;
+  }
+  if (changed) {
+    record.teamHistory = history;
+    record.updatedAt = new Date().toISOString();
+    saveStats();
+  }
+  return record;
+}
+
+function addTeamKeys(target, teamName) {
+  const key = normalizeKey(teamName);
+  if (key) target.add(key);
+  const known = findLeagueTeam({ name: String(teamName || ''), tag: '' });
+  if (known) {
+    if (known.name) target.add(normalizeKey(known.name));
+    if (known.tag) target.add(normalizeKey(known.tag));
+  }
+  return target;
 }
 
 function recordHasTeam(id, team) {
@@ -582,32 +793,58 @@ function recordHasTeam(id, team) {
   ));
 }
 
-function buildMatchCandidates(guildMembers) {
+function buildMatchCandidates(guildMembers, roles, leagueData) {
   const map = new Map();
+  const roleList = Array.isArray(roles) ? roles : [];
+  const roleById = new Map(roleList.map((role) => [String((role && role.id) || ''), role]));
+  const teamRoleIds = new Set(autorefRules
+    .listTeamRoles(roleList, leagueData || league.load())
+    .map((role) => String(role.id)));
   for (const member of guildMembers) {
     if (!member || !/^\d{5,25}$/.test(String(member.id || ''))) continue;
     const id = String(member.id);
-    if (!map.has(id)) map.set(id, { id, aliases: [], username: '', globalName: '', avatar: '' });
+    if (!map.has(id)) map.set(id, { id, aliases: [], username: '', globalName: '', avatar: '', teamKeys: new Set() });
     const candidate = map.get(id);
     candidate.aliases.push(member.username, member.globalName, member.nick);
     if (!candidate.username && member.username) candidate.username = member.username;
     if (!candidate.globalName && member.globalName) candidate.globalName = member.globalName;
     if (!candidate.avatar && member.avatar) candidate.avatar = member.avatar;
+    for (const roleId of Array.isArray(member.roles) ? member.roles : []) {
+      const role = roleById.get(String(roleId));
+      if (!role) continue;
+      if (teamRoleIds.has(String(role.id)) || looksLikeTeamRole(role)) {
+        addTeamKeys(candidate.teamKeys, role.name);
+      }
+    }
   }
   for (const record of players.values()) {
     if (!/^\d{5,25}$/.test(String(record.id || ''))) continue;
     const id = String(record.id);
-    if (!map.has(id)) map.set(id, { id, aliases: [], username: '', globalName: '', avatar: '' });
+    if (!map.has(id)) map.set(id, { id, aliases: [], username: '', globalName: '', avatar: '', teamKeys: new Set() });
     const candidate = map.get(id);
     candidate.aliases.push(record.username, record.name);
     if (!candidate.username && record.username) candidate.username = record.username;
     if (!candidate.globalName && record.name) candidate.globalName = record.name;
     if (!candidate.avatar && record.avatar) candidate.avatar = record.avatar;
+    if (record.team) addTeamKeys(candidate.teamKeys, record.team);
+    for (const entry of Array.isArray(record.teamHistory) ? record.teamHistory : []) {
+      if (entry && entry.name) addTeamKeys(candidate.teamKeys, entry.name);
+    }
   }
   return Array.from(map.values()).map((candidate) => ({
     ...candidate,
-    keys: Array.from(new Set(candidate.aliases.map(normalizeKey).filter(Boolean))),
+    keys: Array.from(new Set(candidate.aliases.flatMap((alias) => autorefRules.keyForms(alias)).filter(Boolean))),
+    teamKeys: Array.from(candidate.teamKeys),
   }));
+}
+
+function candidateHasTeam(candidate, team) {
+  if (!candidate) return false;
+  if (recordHasTeam(candidate.id, team)) return true;
+  const teamKey = normalizeKey(team);
+  if (!teamKey) return false;
+  const wanted = addTeamKeys(new Set(), team);
+  return (candidate.teamKeys || []).some((key) => wanted.has(key));
 }
 
 function resolveMatchPlayer(player, candidates) {
@@ -617,7 +854,6 @@ function resolveMatchPlayer(player, candidates) {
   const wantedKeys = playerNameKeys(player || {});
   if (!wantedKeys.length) return null;
   const team = String((player && player.team) || '');
-  const wantedSet = new Set(wantedKeys);
 
   const scored = [];
   for (const candidate of candidates) {
@@ -631,7 +867,7 @@ function resolveMatchPlayer(player, candidates) {
         }
       }
     }
-    if (score > 0) scored.push({ candidate, score, teamMatch: recordHasTeam(candidate.id, team) });
+    if (score > 0) scored.push({ candidate, score, teamMatch: candidateHasTeam(candidate, team) });
   }
   if (!scored.length) return null;
 
@@ -1056,7 +1292,9 @@ async function handleSiteApi(req, res, deps) {
     }
 
     const guildMembers = await loadGuildMembers();
-    const candidates = buildMatchCandidates(guildMembers);
+    let guildRoles = [];
+    try { guildRoles = await autorefRules.fetchGuildRolesCached(false); } catch (err) { guildRoles = []; }
+    const candidates = buildMatchCandidates(guildMembers, guildRoles, league.load());
     const matched = [];
     const unmatched = [];
     const updatedIds = new Set();
@@ -1284,7 +1522,8 @@ async function handleSiteApi(req, res, deps) {
       sendJson(res, 401, { error: 'Discord authorization failed. Try signing in again.' }, req);
       return true;
     }
-    upsertPlayer(user);
+    const record = upsertPlayer(user);
+    try { await syncDiscordTeam(record); } catch (err) { console.warn('[player] Could not sync Discord team role:', err && err.message ? err.message : err); }
     // Discord OAuth already proves account ownership, so issue the player
     // session directly instead of sending a second verification code by DM.
     const sessionToken = issueToken();
@@ -1310,6 +1549,7 @@ async function handleSiteApi(req, res, deps) {
     }
     const record = players.get(session.userId);
     if (!record) { sendJson(res, 404, { error: 'Player record not found.' }, req); return true; }
+    try { await syncDiscordTeam(record); } catch (err) { console.warn('[player] Could not sync Discord team role:', err && err.message ? err.message : err); }
     sendJson(res, 200, privatePlayer(record), req);
     return true;
   }
@@ -1331,4 +1571,19 @@ async function handleSiteApi(req, res, deps) {
   return false;
 }
 
-module.exports = { handleSiteApi };
+module.exports = {
+  handleSiteApi,
+  _test: {
+    blankPlayer,
+    applyRecord,
+    applyMatchPlayer,
+    mergeLeagueHistory,
+    teamRolesForMember,
+    syncDiscordTeam,
+    looksLikeTeamRole,
+    playerNameKeys,
+    buildMatchCandidates,
+    resolveMatchPlayer,
+    normalizeKey,
+  },
+};
