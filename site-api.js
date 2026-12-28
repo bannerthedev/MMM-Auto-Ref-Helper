@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const league = require('./league');
 const liveLeague = require('./live-league');
 const autorefRules = require('./autoref-rules');
+const rankings = require('./rankings');
 
 const DISCORD_API = 'https://discord.com/api/v10';
 const DISCORD_CLIENT_ID = (process.env.DISCORD_CLIENT_ID || '1578572263429505185').trim();
@@ -145,13 +146,36 @@ function blankPlayer(id) {
     losses: null,
     averageRunSeconds: null,
     runRounds: null,
+    roundsPlayed: null,
     totalTags: null,
     longestRunSeconds: null,
     timeCaps: null,
+    seasonStats: {},
     seedingPosition: null,
     bracketPosition: null,
     updatedAt: '',
   };
+}
+
+function normalizeSeasonStats(value) {
+  const out = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const [label, bucket] of Object.entries(value)) {
+    const season = String(label || '').trim();
+    if (!season || !bucket || typeof bucket !== 'object' || Array.isArray(bucket)) continue;
+    const copy = {
+      wins: numOrNull(bucket.wins),
+      losses: numOrNull(bucket.losses),
+      averageRunSeconds: numOrNull(bucket.averageRunSeconds !== undefined ? bucket.averageRunSeconds : bucket.avgRunTime),
+      runRounds: numOrNull(bucket.runRounds),
+      roundsPlayed: numOrNull(bucket.roundsPlayed),
+      totalTags: numOrNull(bucket.totalTags !== undefined ? bucket.totalTags : bucket.tags),
+      longestRunSeconds: numOrNull(bucket.longestRunSeconds !== undefined ? bucket.longestRunSeconds : bucket.longestRun),
+      timeCaps: numOrNull(bucket.timeCaps),
+    };
+    out[season] = copy;
+  }
+  return out;
 }
 
 function currentSeasonLabel() {
@@ -191,10 +215,12 @@ function applyRecord(target, raw, id) {
     record.totalTags = numOrNull(raw.totalTags !== undefined ? raw.totalTags : raw.tags);
   }
   if (raw.runRounds !== undefined) record.runRounds = numOrNull(raw.runRounds);
+  if (raw.roundsPlayed !== undefined) record.roundsPlayed = numOrNull(raw.roundsPlayed);
   if (raw.longestRunSeconds !== undefined || raw.longestRun !== undefined) {
     record.longestRunSeconds = numOrNull(raw.longestRunSeconds !== undefined ? raw.longestRunSeconds : raw.longestRun);
   }
   if (raw.timeCaps !== undefined) record.timeCaps = numOrNull(raw.timeCaps);
+  if (raw.seasonStats !== undefined) record.seasonStats = normalizeSeasonStats(raw.seasonStats);
   if (raw.seedingPosition !== undefined) {
     record.seedingPosition = raw.seedingPosition === null || raw.seedingPosition === '' ? null : raw.seedingPosition;
   }
@@ -405,12 +431,60 @@ function upsertPlayer(user) {
   return existing;
 }
 
-function publicPlayer(record) {
+function currentTimeCapSeconds() {
+  const leagueData = league.load();
+  const seconds = Number(leagueData && leagueData.timeCapSeconds);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : rankings.DEFAULT_TIME_CAP_SECONDS;
+}
+
+function buildRankingContext() {
+  const published = Array.from(players.values()).filter(hasPublishedData);
+  return rankings.rankPlayers(published, {
+    currentSeason: currentSeasonLabel(),
+    timeCapSeconds: currentTimeCapSeconds(),
+  });
+}
+
+function rankingInfoFor(record, context) {
+  const ctx = context || buildRankingContext();
+  const id = String(record && record.id || '');
+  const found = ctx.byId.get(id);
+  if (found) return found;
+  // Signed-in profiles that are not published yet still show their verified
+  // metrics when they have any, but never receive a fabricated rank.
+  const total = rankings.aggregate(record);
+  total.rating = rankings.playerRating(total, ctx.timeCapSeconds);
+  const bucket = rankings.seasonBucket(record, ctx.season);
+  const season = bucket ? rankings.aggregate(bucket) : null;
+  if (season) season.rating = rankings.playerRating(season, ctx.timeCapSeconds);
+  return {
+    id,
+    total,
+    season,
+    rating: total.rating,
+    seasonRating: season ? season.rating : null,
+    globalRank: null,
+    seasonRank: null,
+    groupRank: null,
+    winRateRank: null,
+  };
+}
+
+function publicPlayer(record, context) {
   const history = publicTeamHistory(record.teamHistory);
-  const wins = record.wins;
-  const losses = record.losses;
-  const games = (wins != null || losses != null) ? (Number(wins || 0) + Number(losses || 0)) : null;
-  const winRate = games ? Number(wins || 0) / games : null;
+  const info = rankingInfoFor(record, context);
+  const total = info.total;
+  const season = info.season;
+  const wins = total.wins;
+  const losses = total.losses;
+  const games = total.matchesPlayed;
+  const winRate = total.winRate;
+  const ranks = {
+    global: info.globalRank,
+    season: info.seasonRank,
+    group: info.groupRank,
+    winRate: info.winRateRank,
+  };
   return {
     name: record.name || record.username || 'MMM player',
     displayName: record.name || record.username || 'MMM player',
@@ -425,14 +499,25 @@ function publicPlayer(record) {
     wins,
     losses,
     games,
+    matchesPlayed: total.matchesPlayed,
     winRate,
-    totalTags: record.totalTags,
-    tags: record.totalTags,
-    longestRunSeconds: record.longestRunSeconds,
-    longestRun: record.longestRunSeconds,
-    averageRunSeconds: record.averageRunSeconds,
-    avgRunTime: record.averageRunSeconds,
-    timeCaps: record.timeCaps,
+    totalTags: total.totalTags,
+    tags: total.totalTags,
+    roundsPlayed: total.roundsPlayed,
+    runRounds: total.runRounds,
+    tagsPerRound: total.tagsPerRound,
+    longestRunSeconds: total.longestRunSeconds,
+    longestRun: total.longestRunSeconds,
+    averageRunSeconds: total.averageRunSeconds,
+    avgRunTime: total.averageRunSeconds,
+    timeCaps: total.timeCaps,
+    rating: total.rating,
+    seasonRating: season ? season.rating : null,
+    globalRank: info.globalRank,
+    seasonRank: info.seasonRank,
+    groupRank: info.groupRank,
+    winRateRank: info.winRateRank,
+    ranks,
     seedingPosition: record.seedingPosition,
     bracketPosition: record.bracketPosition,
     rank: record.rank,
@@ -442,8 +527,8 @@ function publicPlayer(record) {
   };
 }
 
-function privatePlayer(record) {
-  const base = publicPlayer(record);
+function privatePlayer(record, context) {
+  const base = publicPlayer(record, context);
   return {
     ...base,
     id: record.id,
@@ -451,12 +536,12 @@ function privatePlayer(record) {
     team: record.team || '',
     teams: base.teams,
     teamHistory: base.teamHistory,
-    wins: record.wins,
-    losses: record.losses,
-    totalTags: record.totalTags,
-    longestRun: record.longestRunSeconds,
-    longestRunSeconds: record.longestRunSeconds,
-    timeCaps: record.timeCaps,
+    wins: base.wins,
+    losses: base.losses,
+    totalTags: base.totalTags,
+    longestRun: base.longestRunSeconds,
+    longestRunSeconds: base.longestRunSeconds,
+    timeCaps: base.timeCaps,
     seedingPosition: record.seedingPosition,
     bracketPosition: record.bracketPosition,
   };
@@ -469,8 +554,8 @@ function hasPublishedData(record) {
   // match data yet and stays out of the public directory until stats arrive.
   return [
     record.wins, record.losses, record.totalTags, record.longestRunSeconds,
-    record.averageRunSeconds, record.timeCaps, record.rank, record.seedingPosition,
-    record.bracketPosition,
+    record.averageRunSeconds, record.roundsPlayed, record.timeCaps, record.rank,
+    record.seedingPosition, record.bracketPosition,
   ].some((value) => value !== null && value !== undefined && value !== '');
 }
 
@@ -927,36 +1012,70 @@ function autorefSessionSummary(session) {
   };
 }
 
-function applyMatchPlayer(record, entry, report) {
-  if (!record.season) {
-    const season = currentSeasonLabel();
-    if (season) record.season = season;
-  }
-  ensureMatchTeam(record, entry.team || '');
+function blankSeasonStatBucket() {
+  return {
+    wins: null,
+    losses: null,
+    averageRunSeconds: null,
+    runRounds: null,
+    roundsPlayed: null,
+    totalTags: null,
+    longestRunSeconds: null,
+    timeCaps: null,
+  };
+}
 
+function snapshotStatTotals(record) {
+  return {
+    wins: numOrNull(record.wins),
+    losses: numOrNull(record.losses),
+    averageRunSeconds: numOrNull(record.averageRunSeconds),
+    runRounds: numOrNull(record.runRounds),
+    roundsPlayed: numOrNull(record.roundsPlayed),
+    totalTags: numOrNull(record.totalTags),
+    longestRunSeconds: numOrNull(record.longestRunSeconds),
+    timeCaps: numOrNull(record.timeCaps),
+  };
+}
+
+function hasAnyRecordedStat(record) {
+  return [
+    record.wins, record.losses, record.averageRunSeconds, record.runRounds,
+    record.roundsPlayed, record.totalTags, record.longestRunSeconds, record.timeCaps,
+  ].some((value) => value !== null && value !== undefined);
+}
+
+function ensureSeasonStatsMap(record) {
+  if (!record.seasonStats || typeof record.seasonStats !== 'object' || Array.isArray(record.seasonStats)) {
+    record.seasonStats = {};
+  }
+  return record.seasonStats;
+}
+
+function applyStatTotals(target, entry, report) {
   const tags = nonNegativeNumber(entry.tags != null ? entry.tags : entry.totalTags);
-  record.totalTags = (record.totalTags == null ? 0 : nonNegativeNumber(record.totalTags)) + tags;
+  target.totalTags = (target.totalTags == null ? 0 : nonNegativeNumber(target.totalTags)) + tags;
 
   const longest = nonNegativeNumber(entry.longestRunSeconds);
   const runRounds = nonNegativeNumber(entry.runRounds);
   if (longest > 0 || runRounds > 0) {
-    record.longestRunSeconds = record.longestRunSeconds == null
+    target.longestRunSeconds = target.longestRunSeconds == null
       ? longest
-      : Math.max(nonNegativeNumber(record.longestRunSeconds), longest);
+      : Math.max(nonNegativeNumber(target.longestRunSeconds), longest);
   }
 
   if (runRounds > 0) {
-    const previousRounds = record.runRounds != null && nonNegativeNumber(record.runRounds) > 0
-      ? nonNegativeNumber(record.runRounds)
-      : (record.averageRunSeconds != null ? 1 : 0);
-    const previousAverage = record.averageRunSeconds != null ? nonNegativeNumber(record.averageRunSeconds) : 0;
+    const previousRounds = target.runRounds != null && nonNegativeNumber(target.runRounds) > 0
+      ? nonNegativeNumber(target.runRounds)
+      : (target.averageRunSeconds != null ? 1 : 0);
+    const previousAverage = target.averageRunSeconds != null ? nonNegativeNumber(target.averageRunSeconds) : 0;
     const totalRounds = previousRounds + runRounds;
     const totalSeconds = previousAverage * previousRounds + nonNegativeNumber(entry.runSeconds);
-    record.averageRunSeconds = totalRounds > 0 ? Math.round((totalSeconds / totalRounds) * 10) / 10 : null;
-    record.runRounds = totalRounds;
+    target.averageRunSeconds = totalRounds > 0 ? Math.round((totalSeconds / totalRounds) * 10) / 10 : null;
+    target.runRounds = totalRounds;
   }
 
-  record.timeCaps = (record.timeCaps == null ? 0 : nonNegativeNumber(record.timeCaps)) +
+  target.timeCaps = (target.timeCaps == null ? 0 : nonNegativeNumber(target.timeCaps)) +
     nonNegativeNumber(entry.timeCaps);
 
   let winAdd = numOrNull(entry.wins);
@@ -970,8 +1089,41 @@ function applyMatchPlayer(record, entry, report) {
     else if (teamKey && (teamKey === team1Key || teamKey === team2Key)) { winAdd = 0; lossAdd = 1; }
     else { winAdd = 0; lossAdd = 0; }
   }
-  record.wins = (record.wins == null ? 0 : nonNegativeNumber(record.wins)) + nonNegativeNumber(winAdd);
-  record.losses = (record.losses == null ? 0 : nonNegativeNumber(record.losses)) + nonNegativeNumber(lossAdd);
+  target.wins = (target.wins == null ? 0 : nonNegativeNumber(target.wins)) + nonNegativeNumber(winAdd);
+  target.losses = (target.losses == null ? 0 : nonNegativeNumber(target.losses)) + nonNegativeNumber(lossAdd);
+
+  const roundsPlayed = entry.roundsPlayed != null ? entry.roundsPlayed : report.roundsPlayed;
+  if (roundsPlayed != null && nonNegativeNumber(roundsPlayed) > 0) {
+    target.roundsPlayed = (target.roundsPlayed == null ? 0 : nonNegativeNumber(target.roundsPlayed)) +
+      nonNegativeNumber(roundsPlayed);
+  }
+  return target;
+}
+
+function applyMatchPlayer(record, entry, report) {
+  const currentSeason = currentSeasonLabel()
+    || String((report && report.season) || '').trim()
+    || record.season
+    || 'Current season';
+  if (!record.season) record.season = currentSeason;
+  ensureMatchTeam(record, entry.team || '');
+
+  const seasonMap = ensureSeasonStatsMap(record);
+  // Records created before season buckets existed only hold one aggregate.
+  // Preserve that aggregate under its labelled season before adding new data.
+  if (!Object.keys(seasonMap).length && record.season && hasAnyRecordedStat(record)) {
+    seasonMap[record.season] = snapshotStatTotals(record);
+  }
+  let seasonKey = Object.keys(seasonMap)
+    .find((label) => rankings.normalizeSeason(label) === rankings.normalizeSeason(currentSeason));
+  if (!seasonKey) {
+    seasonKey = currentSeason;
+    seasonMap[seasonKey] = blankSeasonStatBucket();
+  }
+
+  applyStatTotals(record, entry, report || {});
+  applyStatTotals(seasonMap[seasonKey], entry, report || {});
+  record.seasonStats = seasonMap;
   record.updatedAt = new Date().toISOString();
   return record;
 }
@@ -1117,6 +1269,8 @@ async function handleSiteApi(req, res, deps) {
       updatedAt: data.updatedAt,
       teamCount: data.teams.length,
       teams: data.teams,
+      teamRankings: data.teamRankings || [],
+      teamRankingFormula: data.teamRankingFormula || rankings.FORMULAS.teamRating,
       retired: data.retired || [],
       live: data.live || null,
     }, req);
@@ -1130,6 +1284,8 @@ async function handleSiteApi(req, res, deps) {
       updatedAt: data.updatedAt,
       teamCount: data.teams.length,
       standings: data.standings,
+      teamRankings: data.teamRankings || [],
+      teamRankingFormula: data.teamRankingFormula || rankings.FORMULAS.teamRating,
       live: data.live || null,
     }, req);
     return true;
@@ -1155,9 +1311,10 @@ async function handleSiteApi(req, res, deps) {
   }
 
   if (method === 'GET' && pathname === '/public/player-stats') {
+    const context = buildRankingContext();
     const list = Array.from(players.values())
       .filter(hasPublishedData)
-      .map(publicPlayer)
+      .map((record) => publicPlayer(record, context))
       .sort((a, b) => {
         const rankA = a.rank == null ? Number.MAX_SAFE_INTEGER : Number(a.rank);
         const rankB = b.rank == null ? Number.MAX_SAFE_INTEGER : Number(b.rank);
@@ -1170,7 +1327,70 @@ async function handleSiteApi(req, res, deps) {
         if (winsA !== winsB) return winsB - winsA;
         return a.name.localeCompare(b.name);
       });
-    sendJson(res, 200, { updatedAt: statsUpdatedAt || new Date().toISOString(), players: list }, req);
+    sendJson(res, 200, {
+      updatedAt: statsUpdatedAt || new Date().toISOString(),
+      season: context.season,
+      timeCapSeconds: context.timeCapSeconds,
+      count: list.length,
+      formulas: rankings.FORMULAS,
+      players: list,
+    }, req);
+    return true;
+  }
+
+  if (method === 'GET' && pathname === '/public/rankings') {
+    const live = await liveLeague.getLiveLeague();
+    if (!live) { sendJson(res, 503, { error: 'League data is not available.' }, req); return true; }
+    const context = buildRankingContext();
+    const playerList = Array.from(players.values())
+      .filter(hasPublishedData)
+      .map((record) => publicPlayer(record, context))
+      .sort((a, b) => {
+        const rankA = a.globalRank == null ? Number.MAX_SAFE_INTEGER : Number(a.globalRank);
+        const rankB = b.globalRank == null ? Number.MAX_SAFE_INTEGER : Number(b.globalRank);
+        if (rankA !== rankB) return rankA - rankB;
+        const ratingA = a.rating == null ? -1 : Number(a.rating);
+        const ratingB = b.rating == null ? -1 : Number(b.rating);
+        if (ratingA !== ratingB) return ratingB - ratingA;
+        return String(a.name || '').localeCompare(String(b.name || ''));
+      });
+    const teamByKey = new Map((live.teams || []).map((team) => [
+      rankings.normalizeKey(team && team.name),
+      team,
+    ]));
+    const teamList = (live.teamRankings || []).map((ranked) => {
+      const team = teamByKey.get(rankings.normalizeKey(ranked.name)) || {};
+      return {
+        name: ranked.name,
+        globalRank: ranked.globalRank,
+        rating: ranked.rating,
+        ratingRank: ranked.ratingRank,
+        championships: ranked.championships,
+        championshipSeasons: ranked.championshipSeasons || [],
+        seasonRank: ranked.seasonRank,
+        record: team.record || '',
+        wins: team.wins,
+        losses: team.losses,
+        played: team.played,
+        winPct: team.winPct,
+        diff: team.diff,
+        status: team.status,
+        monogram: team.monogram || '',
+      };
+    });
+    sendJson(res, 200, {
+      season: live.season,
+      seasonNumber: live.seasonNumber,
+      seasonRoman: live.seasonRoman,
+      updatedAt: live.updatedAt || statsUpdatedAt || new Date().toISOString(),
+      statsUpdatedAt: statsUpdatedAt || null,
+      timeCapSeconds: context.timeCapSeconds,
+      playerCount: playerList.length,
+      teamCount: teamList.length,
+      formulas: rankings.FORMULAS,
+      players: playerList,
+      teams: teamList,
+    }, req);
     return true;
   }
 
@@ -1180,9 +1400,10 @@ async function handleSiteApi(req, res, deps) {
       return true;
     }
     if (method === 'GET') {
+      const context = buildRankingContext();
       sendJson(res, 200, {
         updatedAt: statsUpdatedAt || null,
-        players: Array.from(players.values()).map((record) => ({ ...privatePlayer(record) })),
+        players: Array.from(players.values()).map((record) => ({ ...privatePlayer(record, context) })),
       }, req);
       return true;
     }
@@ -1196,13 +1417,15 @@ async function handleSiteApi(req, res, deps) {
       sendJson(res, 400, { error: 'Send {"player": {...}} or {"players": [...]} with a Discord ID.' }, req);
       return true;
     }
-    const updated = [];
+    const updatedIds = [];
     const rejected = [];
     for (const item of incoming) {
       const record = upsertRecord(item, item && (item.discordId || item.userId || item.id));
-      if (record) updated.push(privatePlayer(record));
+      if (record) updatedIds.push(record);
       else rejected.push((item && (item.discordId || item.id)) || 'unknown');
     }
+    const context = buildRankingContext();
+    const updated = updatedIds.map((record) => privatePlayer(record, context));
     if (!updated.length) {
       sendJson(res, 400, { error: 'No valid player records. Each needs a numeric discordId.', rejected }, req);
       return true;
@@ -1251,11 +1474,13 @@ async function handleSiteApi(req, res, deps) {
       sendJson(res, 400, { error: 'Send {"players": [...]} from Auto Ref.' }, req);
       return true;
     }
-    const updated = [];
+    const updatedRecords = [];
     for (const item of incoming) {
       const record = upsertRecord(item, item && (item.discordId || item.userId || item.id));
-      if (record) updated.push(privatePlayer(record));
+      if (record) updatedRecords.push(record);
     }
+    const context = buildRankingContext();
+    const updated = updatedRecords.map((record) => privatePlayer(record, context));
     if (!updated.length) {
       sendJson(res, 400, { error: 'No valid Auto Ref player records.' }, req);
       return true;
@@ -1617,5 +1842,9 @@ module.exports = {
     buildMatchCandidates,
     resolveMatchPlayer,
     normalizeKey,
+    buildRankingContext,
+    publicPlayer,
+    privatePlayer,
+    hasPublishedData,
   },
 };

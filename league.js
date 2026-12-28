@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const announcementSync = require('./announcement-sync');
 const bracketSync = require('./bracket-sync');
+const rankings = require('./rankings');
 
 const LEAGUE_FILE = path.join(__dirname, 'data', 'league.json');
 const MAX_TEAM_FIELD = 1024;
@@ -206,6 +207,30 @@ function buildLive(raw, options = {}) {
       status: team.status,
     }));
 
+  // Team ratings and ranks are derived from the live records and championship
+  // history above. Attach them to both team rows and standings rows so every
+  // public league endpoint exposes the same transparent ranking fields.
+  const teamRankings = rankings.rankTeams(teams, standings, raw.champions, retired);
+  for (const team of teams) {
+    const ranked = teamRankings.byKey.get(normalizeTeamKey(team.name));
+    if (!ranked) continue;
+    team.championships = ranked.championships;
+    team.championshipSeasons = ranked.championshipSeasons;
+    team.rating = ranked.rating;
+    team.ratingRank = ranked.ratingRank;
+    team.globalRank = ranked.globalRank;
+    team.seasonRank = ranked.seasonRank;
+  }
+  for (const row of standings) {
+    const ranked = teamRankings.byKey.get(normalizeTeamKey(row.name));
+    if (!ranked) continue;
+    row.championships = ranked.championships;
+    row.rating = ranked.rating;
+    row.ratingRank = ranked.ratingRank;
+    row.globalRank = ranked.globalRank;
+    row.seasonRank = row.rank;
+  }
+
   const updatedAt = latestIso([raw.updatedAt, stats.updatedAt, options.updatedAt]);
   const seasonOverride = announcementSync.normalizeSeasonOverride(stats.season);
   const applications = announcementSync.normalizeApplications(stats.applications)
@@ -245,6 +270,16 @@ function buildLive(raw, options = {}) {
     updatedAt: updatedAt || new Date().toISOString(),
     teams,
     standings,
+    teamRankings: teamRankings.list.map((row) => ({
+      name: row.name,
+      globalRank: row.globalRank,
+      rating: row.rating,
+      ratingRank: row.ratingRank,
+      championships: row.championships,
+      championshipSeasons: row.championshipSeasons,
+      seasonRank: row.seasonRank,
+    })),
+    teamRankingFormula: rankings.FORMULAS.teamRating,
     teamCount: teams.length,
     retired,
     retiredTeamCount: retired.length || raw.retiredTeamCount,

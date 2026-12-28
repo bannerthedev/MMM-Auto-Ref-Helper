@@ -1098,6 +1098,226 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(record.averageRunSeconds, 77.5);
   }
 
+  // ---------------------------------------------------------------- rankings + rating metrics
+  {
+    const rank = require('./rankings');
+    const stats = rank.aggregate({
+      wins: 8,
+      losses: 2,
+      totalTags: 40,
+      roundsPlayed: 20,
+      runRounds: 10,
+      averageRunSeconds: 120,
+      timeCaps: 5,
+    });
+    assert.strictEqual(stats.matchesPlayed, 10);
+    assert.strictEqual(stats.winRate, 0.8);
+    assert.strictEqual(stats.tagsPerRound, 2);
+    assert.strictEqual(stats.timeCapRate, 0.5);
+    assert.strictEqual(rank.aggregate({}).matchesPlayed, null);
+    assert.strictEqual(rank.aggregate({ totalTags: 10 }).tagsPerRound, null);
+
+    // Weighted rating re-normalizes over the verified components only.
+    assert.strictEqual(rank.playerRating({ winRate: 1 }), 1000);
+    assert.strictEqual(rank.playerRating({ averageRunSeconds: 120 }, 240), 500);
+    assert.strictEqual(rank.playerRating({ averageRunSeconds: 240 }, 240), 1000);
+    assert.strictEqual(rank.playerRating({ tagsPerRound: 1 }), 1000);
+    assert.strictEqual(rank.playerRating({}), null);
+
+    const records = [
+      {
+        id: '1', name: 'Alpha', team: 'FATE', season: 'Season X',
+        wins: 8, losses: 2, totalTags: 40, roundsPlayed: 20, runRounds: 10,
+        averageRunSeconds: 120, timeCaps: 5, longestRunSeconds: 200,
+        seasonStats: {
+          'Season X': {
+            wins: 5, losses: 1, totalTags: 25, roundsPlayed: 12, runRounds: 6,
+            averageRunSeconds: 130, timeCaps: 3, longestRunSeconds: 200,
+          },
+        },
+      },
+      {
+        id: '2', name: 'Bravo', team: 'FATE', season: 'Season X',
+        wins: 6, losses: 4, totalTags: 30, roundsPlayed: 15, runRounds: 10,
+        averageRunSeconds: 96, timeCaps: 2, longestRunSeconds: 180,
+        seasonStats: {
+          'Season X': {
+            wins: 2, losses: 3, totalTags: 10, roundsPlayed: 7, runRounds: 4,
+            averageRunSeconds: 80, timeCaps: 1, longestRunSeconds: 120,
+          },
+        },
+      },
+      {
+        id: '3', name: 'Charlie', team: 'Pure', season: 'Season IX',
+        wins: 4, losses: 6, totalTags: 12, roundsPlayed: 12, runRounds: 8,
+        averageRunSeconds: 60, timeCaps: 1, longestRunSeconds: 90,
+      },
+      { id: '4', name: 'NoStats', team: '', season: 'Season X' },
+    ];
+    const ranked = rank.rankPlayers(records, { currentSeason: 'Season X', timeCapSeconds: 240 });
+    const a = ranked.byId.get('1');
+    const b = ranked.byId.get('2');
+    const c = ranked.byId.get('3');
+    const none = ranked.byId.get('4');
+    assert.ok(a && b && c && none);
+    assert.ok(a.rating > b.rating && b.rating > c.rating);
+    assert.strictEqual(a.globalRank, 1);
+    assert.strictEqual(b.globalRank, 2);
+    assert.strictEqual(c.globalRank, 3);
+    assert.strictEqual(none.rating, null);
+    assert.strictEqual(none.globalRank, null);
+    assert.strictEqual(a.groupRank, 1);
+    assert.strictEqual(b.groupRank, 2);
+    assert.strictEqual(c.groupRank, 1);
+    assert.strictEqual(none.groupRank, null);
+    assert.strictEqual(a.seasonRank, 1);
+    assert.strictEqual(b.seasonRank, 2);
+    // Charlie has no season bucket, so is not given a current-season rank.
+    assert.strictEqual(c.seasonRank, null);
+    assert.strictEqual(c.winRateRank, 3);
+    assert.ok(a.season.tagsPerRound > 0 && a.season.rating != null);
+
+    // Deterministic ordinal global rank + shared competition rating rank for teams.
+    const teamRanking = rank.rankTeams(
+      [
+        { name: 'Alpha', wins: 4, losses: 0, played: 4, winPct: 1, diff: 8 },
+        { name: 'Bravo', wins: 4, losses: 0, played: 4, winPct: 1, diff: 8 },
+        { name: 'Avalanche', wins: 2, losses: 2, played: 4, winPct: 0.5, diff: 0 },
+      ],
+      [
+        { rank: 1, name: 'Alpha' },
+        { rank: 1, name: 'Bravo' },
+        { rank: 3, name: 'Avalanche' },
+      ],
+      [{ season: 1, team: 'AVL', teamName: 'Avalanche' }, { season: 2, team: 'AVL', teamName: 'Avalanche' }],
+      [{ name: 'Avalanche', tag: 'AVL' }],
+    );
+    assert.strictEqual(teamRanking.byKey.get('alpha').globalRank, 1);
+    assert.strictEqual(teamRanking.byKey.get('bravo').globalRank, 2);
+    assert.strictEqual(teamRanking.byKey.get('alpha').ratingRank, 1);
+    assert.strictEqual(teamRanking.byKey.get('bravo').ratingRank, 1);
+    assert.strictEqual(teamRanking.byKey.get('avalanche').championships, 2);
+    assert.strictEqual(teamRanking.byKey.get('avalanche').seasonRank, 3);
+
+    const siteApi = require('./site-api');
+    const siteTest = siteApi._test;
+    const live = require('./league').buildLive(league.load(), {});
+    assert.ok(live.teamRankings.length >= 28);
+    const topTeam = live.teams.find((team) => team.globalRank === 1);
+    assert.ok(topTeam && Number.isFinite(topTeam.rating));
+    assert.ok(live.teams.every((team) => team.rating != null && team.ratingRank != null && team.seasonRank != null));
+    assert.ok(live.standings.every((row) => row.rating != null && row.globalRank != null));
+
+    // Match reports accumulate both all-time and per-season buckets.
+    const p = siteTest.blankPlayer('99');
+    p.name = 'Accumulator';
+    p.username = 'acc';
+    p.team = 'FATE';
+    siteTest.applyMatchPlayer(p, { team: 'FATE', tags: 3, runSeconds: 200, runRounds: 2, roundsPlayed: 4, timeCaps: 1, wins: 1, losses: 0 }, { winnerTeam: 'FATE', team1: 'FATE', team2: 'Pure' });
+    siteTest.applyMatchPlayer(p, { team: 'FATE', tags: 5, runSeconds: 160, runRounds: 2, roundsPlayed: 6, timeCaps: 1, wins: 0, losses: 1 }, { winnerTeam: 'Pure', team1: 'FATE', team2: 'Pure' });
+    assert.strictEqual(p.roundsPlayed, 10);
+    assert.strictEqual(p.totalTags, 8);
+    assert.strictEqual(p.wins, 1);
+    assert.strictEqual(p.losses, 1);
+    assert.strictEqual(p.averageRunSeconds, 90);
+    const seasonKey = Object.keys(p.seasonStats)[0];
+    assert.ok(seasonKey);
+    assert.strictEqual(p.seasonStats[seasonKey].roundsPlayed, 10);
+    assert.strictEqual(p.seasonStats[seasonKey].totalTags, 8);
+    assert.strictEqual(p.seasonStats[seasonKey].wins, 1);
+
+    const ctx = rank.rankPlayers([p], { currentSeason: p.season, timeCapSeconds: 240 });
+    const pub = siteTest.publicPlayer(p, ctx);
+    assert.strictEqual(pub.matchesPlayed, 2);
+    assert.strictEqual(pub.games, 2);
+    assert.strictEqual(pub.winRate, 0.5);
+    assert.strictEqual(pub.roundsPlayed, 10);
+    assert.strictEqual(pub.tagsPerRound, 0.8);
+    assert.strictEqual(pub.averageRunSeconds, 90);
+    assert.strictEqual(pub.globalRank, 1);
+    assert.strictEqual(pub.seasonRank, 1);
+    assert.strictEqual(pub.groupRank, 1);
+    assert.strictEqual(pub.winRateRank, 1);
+    assert.deepStrictEqual(pub.ranks, { global: 1, season: 1, group: 1, winRate: 1 });
+    assert.strictEqual(pub.statsRecorded, true);
+
+    // Public rankings endpoint exposes both verified team and player rankings.
+    const { handleSiteApi } = siteApi;
+    const apiGet = (urlPath) => new Promise((resolve, reject) => {
+      const res = {
+        status: 0,
+        headers: {},
+        writeHead(status, headers) { this.status = status; Object.assign(this.headers, headers || {}); },
+        end(body) { resolve({ status: this.status, headers: this.headers, body: body == null ? '' : String(body) }); },
+      };
+      handleSiteApi({ url: urlPath, method: 'GET', headers: {} }, res, {})
+        .then((handled) => { if (!handled) reject(new Error('not handled')); })
+        .catch(reject);
+    });
+    const rankRes = await apiGet('/public/rankings');
+    assert.strictEqual(rankRes.status, 200);
+    const rankBody = JSON.parse(rankRes.body);
+    assert.ok(Array.isArray(rankBody.players));
+    assert.strictEqual(rankBody.teamCount, rankBody.teams.length);
+    assert.ok(rankBody.teams.length >= 28);
+    assert.ok(rankBody.teams.every((team) => team.globalRank != null && team.ratingRank != null && team.seasonRank != null));
+    assert.ok(rankBody.formulas && rankBody.formulas.playerRating && rankBody.formulas.teamRating);
+    assert.ok(rankBody.timeCapSeconds > 0);
+    const playerStatsRes = await apiGet('/public/player-stats');
+    assert.strictEqual(playerStatsRes.status, 200);
+    const playerStatsBody = JSON.parse(playerStatsRes.body);
+    assert.ok(playerStatsBody.formulas && Array.isArray(playerStatsBody.players));
+    assert.strictEqual(playerStatsBody.season, rankBody.season);
+    assert.strictEqual(playerStatsBody.timeCapSeconds, rankBody.timeCapSeconds);
+    assert.strictEqual(playerStatsBody.count, playerStatsBody.players.length);
+    for (const urlPath of ['/public/league', '/public/standings']) {
+      const res = await apiGet(urlPath);
+      assert.strictEqual(res.status, 200);
+      const body = JSON.parse(res.body);
+      assert.ok(Array.isArray(body.teamRankings) && body.teamRankings.length >= 28);
+      assert.ok(body.teamRankings.every((team) => team.rating != null && team.ratingRank != null && team.globalRank != null && team.seasonRank != null));
+      assert.ok(body.teamRankingFormula && Array.isArray(body.teamRankingFormula.components));
+      assert.ok(body.standings.every((row) => row.rating != null && row.ratingRank != null && row.globalRank != null && row.seasonRank === row.rank));
+      if (urlPath === '/public/league') {
+        assert.ok(body.teams.every((team) => team.rating != null && team.ratingRank != null && team.globalRank != null && team.seasonRank != null));
+      }
+    }
+
+    // Legacy single-aggregate records are snapshotted into their labelled
+    // season before new results are applied, so season stats stay separate.
+    const legacy = siteTest.blankPlayer('101');
+    legacy.name = 'Legacy';
+    legacy.team = 'Pure';
+    legacy.season = 'Season IX';
+    legacy.wins = 3;
+    legacy.losses = 1;
+    legacy.totalTags = 12;
+    legacy.roundsPlayed = 8;
+    legacy.runRounds = 4;
+    legacy.averageRunSeconds = 100;
+    legacy.timeCaps = 2;
+    siteTest.applyMatchPlayer(legacy, { team: 'Pure', tags: 4, runSeconds: 120, runRounds: 2, roundsPlayed: 4, timeCaps: 1, wins: 1, losses: 0 }, { winnerTeam: 'Pure', team1: 'Pure', team2: 'FATE' });
+    assert.strictEqual(legacy.wins, 4);
+    assert.strictEqual(legacy.losses, 1);
+    assert.strictEqual(legacy.roundsPlayed, 12);
+    assert.strictEqual(legacy.totalTags, 16);
+    assert.strictEqual(legacy.seasonStats['Season IX'].wins, 3);
+    assert.strictEqual(legacy.seasonStats['Season IX'].roundsPlayed, 8);
+    assert.strictEqual(legacy.seasonStats['Season IX'].totalTags, 12);
+    const currentBucket = Object.entries(legacy.seasonStats).find(([label]) => label !== 'Season IX');
+    assert.ok(currentBucket, 'new result should open a current-season bucket');
+    assert.strictEqual(currentBucket[1].wins, 1);
+    assert.strictEqual(currentBucket[1].roundsPlayed, 4);
+    // Season labels are matched case-insensitively and bucket totals are not
+    // mixed with all-time totals when ranking by season.
+    const legacyRanked = rank.rankPlayers([legacy], { currentSeason: 'season ix', timeCapSeconds: 240 });
+    const legacyInfo = legacyRanked.byId.get('101');
+    assert.ok(legacyInfo.total.rating != null);
+    assert.ok(legacyInfo.season && legacyInfo.season.matchesPlayed === 4);
+    assert.strictEqual(legacyInfo.season.matchesPlayed, 4);
+    assert.strictEqual(legacyInfo.season.totalTags, 12);
+  }
+
   const running = await gorillaTagRunning();
   assert.strictEqual(typeof running, 'boolean');
 
