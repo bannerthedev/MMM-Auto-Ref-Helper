@@ -1163,6 +1163,8 @@ async function handleSiteApi(req, res, deps) {
       autorefStatus: autoref ? (autoref.status || 'offline') : 'offline',
       currentMatch: autoref && autoref.session ? autorefSessionSummary(autoref.session) : null,
       lastMatch: autoref ? (autoref.lastMatch || null) : null,
+      speech: autoref ? (autoref.speech || null) : null,
+      speechEvents: autoref && Array.isArray(autoref.speechEvents) ? autoref.speechEvents.slice(0, 12) : [],
       playersLoaded: players.size,
       statsUpdatedAt: statsUpdatedAt || null,
       league: summary ? {
@@ -1206,6 +1208,8 @@ async function handleSiteApi(req, res, deps) {
         session: null,
         lastMatch: null,
         events: [],
+        speech: null,
+        speechEvents: [],
         updatedAt: new Date().toISOString(),
       });
     let live = null;
@@ -1232,6 +1236,8 @@ async function handleSiteApi(req, res, deps) {
       lastMatch: recentMatches[0] || autoref.lastMatch || null,
       recentMatches,
       events: Array.isArray(autoref.events) ? autoref.events : [],
+      speech: autoref.speech || null,
+      speechEvents: Array.isArray(autoref.speechEvents) ? autoref.speechEvents : [],
       league: live ? {
         season: live.season,
         teams: Array.isArray(live.teams) ? live.teams.length : 0,

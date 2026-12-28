@@ -89,6 +89,24 @@ function createStatusTracker(options = {}) {
     matchResult: null,
     lastCheatAt: 0,
     publicEvents: [],
+    // Speech diagnostics get their own ring so cheat/roster noise cannot push them out.
+    speechEvents: [],
+    speech: {
+      count: 0,
+      lastAt: 0,
+      last: '',
+      sayCount: 0,
+      transmitCount: 0,
+      guardCount: 0,
+      heartbeatCount: 0,
+      errorCount: 0,
+      lastPrewarm: '',
+      lastSay: '',
+      lastTransmit: '',
+      lastGuard: '',
+      lastHeartbeat: '',
+      lastError: '',
+    },
     lastEventAt: 0,
     lastCommandAt: 0,
   };
@@ -98,6 +116,57 @@ function createStatusTracker(options = {}) {
     if (!text) return;
     state.publicEvents.push({ at: iso(atMs == null ? nowFn() : atMs), category, message: text });
     if (state.publicEvents.length > 30) state.publicEvents = state.publicEvents.slice(-30);
+  }
+
+  function addSpeechEvent(message, atMs) {
+    const text = cleanText(message, 240);
+    if (!text) return;
+    const at = iso(atMs == null ? nowFn() : atMs);
+    state.speechEvents.push({ at, message: text });
+    if (state.speechEvents.length > 40) state.speechEvents = state.speechEvents.slice(-40);
+    const s = state.speech;
+    s.count += 1;
+    s.lastAt = atMs == null ? nowFn() : atMs;
+    s.last = text;
+    if (/^prewarm\b/i.test(text)) {
+      s.lastPrewarm = text;
+    } else if (/^say\b/i.test(text)) {
+      s.sayCount += 1;
+      s.lastSay = text;
+    } else if (/^transmit\b/i.test(text)) {
+      s.transmitCount += 1;
+      s.lastTransmit = text;
+    } else if (/^guard\b/i.test(text)) {
+      s.guardCount += 1;
+      s.lastGuard = text;
+    } else if (/^(heartbeat|clip end|clip stopped)\b/i.test(text)) {
+      s.heartbeatCount += 1;
+      s.lastHeartbeat = text;
+    } else {
+      // Anything else in the speech category is a failure/diagnostic warning.
+      s.errorCount += 1;
+      s.lastError = text;
+    }
+  }
+
+  function speechSummary() {
+    const s = state.speech;
+    return {
+      lastAt: s.lastAt ? iso(s.lastAt) : null,
+      count: s.count,
+      sayCount: s.sayCount,
+      transmitCount: s.transmitCount,
+      guardCount: s.guardCount,
+      heartbeatCount: s.heartbeatCount,
+      errorCount: s.errorCount,
+      last: s.last || null,
+      lastPrewarm: s.lastPrewarm || null,
+      lastSay: s.lastSay || null,
+      lastTransmit: s.lastTransmit || null,
+      lastGuard: s.lastGuard || null,
+      lastHeartbeat: s.lastHeartbeat || null,
+      lastError: s.lastError || null,
+    };
   }
 
   function agentOnline(nowMs = nowFn()) {
@@ -270,6 +339,11 @@ function createStatusTracker(options = {}) {
       return;
     }
 
+    if (category === 'speech') {
+      addSpeechEvent(message, nowMs);
+      return;
+    }
+
     if (category === 'cheat') {
       state.lastCheatAt = nowMs;
       addPublicEvent('cheat', 'Suspicious clip sent to admins for review', nowMs);
@@ -319,6 +393,8 @@ function createStatusTracker(options = {}) {
       session,
       lastMatch: result,
       events: state.publicEvents.slice(-12).reverse(),
+      speech: speechSummary(),
+      speechEvents: state.speechEvents.slice(-40).reverse().map((e) => ({ at: e.at, message: e.message })),
     };
   }
 

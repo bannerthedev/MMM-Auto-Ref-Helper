@@ -987,6 +987,40 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(tracker.snapshot().status, 'offline');
   }
 
+  // ---------------------------------------------------------------- speech diagnostics stay visible
+  {
+    let clock = 1700000000000;
+    const tracker = createStatusTracker({ onlineWindowMs: 5000, now: () => clock });
+    tracker.noteAgentPoll({ game: true, mod: true });
+    tracker.noteEvent('speech: prewarm ready 6/6 lines cached');
+    tracker.noteEvent('speech: say Everyone please have a matching color code and your team name in your name');
+    tracker.noteEvent('speech: transmit "Everyone please..." 2.5s src=AudioClip clip=True tx=True rec=True init=True rst=True vc=FALSE->TRUE ptt=PUSH TO TALK->OPEN MIC paused=False voice=LocalVoiceFramed');
+    tracker.noteEvent('speech: heartbeat "Everyone please..." t=0.35s src=AudioClip tx=True rec=True voice=LocalVoiceFramed lvTx=True lvOn=True frames=4 vc=TRUE ptt=OPEN MIC guard=1');
+    tracker.noteEvent('speech: tts failed: powershell.exe timed out');
+    for (let i = 0; i < 25; i++) tracker.noteEvent('cheat: Spammer [flight]');
+    let snap = tracker.snapshot();
+    assert.strictEqual(snap.speech.count, 5);
+    assert.strictEqual(snap.speech.sayCount, 1);
+    assert.strictEqual(snap.speech.transmitCount, 1);
+    assert.strictEqual(snap.speech.heartbeatCount, 1);
+    assert.strictEqual(snap.speech.errorCount, 1);
+    assert.ok(snap.speech.lastPrewarm.includes('prewarm ready'));
+    assert.ok(snap.speech.lastSay.includes('matching color code'));
+    assert.ok(snap.speech.lastTransmit.includes('ptt=PUSH TO TALK->OPEN MIC'));
+    assert.ok(snap.speech.lastError.includes('tts failed'));
+    assert.strictEqual(snap.speechEvents.length, 5, 'cheat events never push speech events out');
+    assert.ok(snap.speechEvents.some((e) => e.message.includes('transmit')));
+    assert.ok(snap.events.length <= 12);
+    assert.strictEqual(snap.events.some((e) => e.category === 'speech'), false);
+    assert.strictEqual(JSON.stringify(snap.speech).includes('ABCD'), false, 'speech summary is sanitized');
+
+    for (let i = 0; i < 50; i++) tracker.noteEvent('speech: heartbeat "line" t=0.35s frames=' + i);
+    snap = tracker.snapshot();
+    assert.strictEqual(snap.speechEvents.length, 40, 'speech ring is capped at 40');
+    assert.ok(snap.speechEvents[0].message.endsWith('frames=49'), 'newest speech event is first');
+    clock += 1000;
+  }
+
   // ---------------------------------------------------------------- public API live payloads
   {
     const { handleSiteApi } = require('./site-api');
@@ -1009,6 +1043,9 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     tracker.setCommand('789|JOIN:WXYZ:8:FATE:Pure:0:Seeding');
     tracker.noteEvent('plugin: AutoRef 3.20.0 loaded');
     tracker.noteEvent('round: round 1 ready; runners run / taggers tag');
+    tracker.noteEvent('speech: prewarm ready 6/6 lines cached');
+    tracker.noteEvent('speech: say Test line');
+    tracker.noteEvent('speech: heartbeat "Test line" t=0.35s frames=5');
     const deps = {
       getClient: () => ({ isReady: () => true, user: { tag: 'MMM#0001' } }),
       getStatus: () => ({ agentOnline: true, gameRunning: true, modOnline: true }),
@@ -1021,6 +1058,10 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(autorefBody.session.team1, 'FATE');
     assert.strictEqual(autorefBody.botOnline, true);
     assert.strictEqual(JSON.stringify(autorefBody).includes('WXYZ'), false);
+    assert.strictEqual(autorefBody.speech.lastSay, 'say Test line');
+    assert.strictEqual(autorefBody.speech.heartbeatCount, 1);
+    assert.ok(Array.isArray(autorefBody.speechEvents) && autorefBody.speechEvents.length === 3);
+    assert.ok(autorefBody.speechEvents[0].message.includes('heartbeat'));
     const teamsRes = await callApi('/public/teams', deps);
     assert.strictEqual(teamsRes.status, 200);
     const teamsBody = JSON.parse(teamsRes.body);
@@ -1046,6 +1087,8 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(healthBody.autorefStatus, 'live');
     assert.strictEqual(healthBody.currentMatch.team1, 'FATE');
     assert.strictEqual(healthBody.pluginVersion, '3.20.0');
+    assert.strictEqual(healthBody.speech.lastSay, 'say Test line');
+    assert.ok(Array.isArray(healthBody.speechEvents) && healthBody.speechEvents.length === 3);
     assert.ok(healthBody.league && healthBody.league.teams >= 28);
     assert.ok(healthBody.league.syncedAt);
     assert.ok('bracketResolved' in healthBody.league);
