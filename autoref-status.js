@@ -72,6 +72,23 @@ function parsePluginCommandEvent(message) {
   };
 }
 
+function describeMatchState(raw) {
+  const name = String(raw || '').toLowerCase();
+  const map = {
+    prematch: 'pre-match',
+    waitingforready: 'waiting for ready',
+    waitingforcolors: 'waiting for matching colors',
+    roundstarting: 'round starting / countdown',
+    verifyingtags: 'waiting for taggers on gazebo or table',
+    roundlive: 'round live',
+    roundover: 'round over',
+    matchover: 'match over',
+    deepcheckhold: 'deepcheck hold',
+    idle: 'idle',
+  };
+  return map[name] || cleanText(raw, 40) || 'unknown';
+}
+
 function createStatusTracker(options = {}) {
   const onlineWindowMs = Number(options.onlineWindowMs) > 0 ? Number(options.onlineWindowMs) : 5000;
   const nowFn = typeof options.now === 'function' ? options.now : () => Date.now();
@@ -86,6 +103,10 @@ function createStatusTracker(options = {}) {
     roomPlayers: null,
     targetPlayers: 0,
     round: null,
+    roundHalf: null,
+    matchStage: '',
+    matchHeartbeat: null,
+    matchHeartbeatKey: '',
     matchResult: null,
     lastCheatAt: 0,
     publicEvents: [],
@@ -111,11 +132,21 @@ function createStatusTracker(options = {}) {
     lastCommandAt: 0,
   };
 
+  let lastPublicKey = '';
+  let lastPublicAt = 0;
+
   function addPublicEvent(category, message, atMs) {
     const text = cleanText(message, 140);
     if (!text) return;
-    state.publicEvents.push({ at: iso(atMs == null ? nowFn() : atMs), category, message: text });
-    if (state.publicEvents.length > 30) state.publicEvents = state.publicEvents.slice(-30);
+    const atMsValue = atMs == null ? nowFn() : atMs;
+    // Collapse repeated identical status lines (e.g. the plugin and agent both reporting the
+    // same OBS/upload outcome) so the 12-item public feed keeps real progress visible.
+    const key = category + '|' + text;
+    if (key === lastPublicKey && Math.abs(atMsValue - lastPublicAt) < 20000) return;
+    lastPublicKey = key;
+    lastPublicAt = atMsValue;
+    state.publicEvents.push({ at: iso(atMsValue), category, message: text });
+    if (state.publicEvents.length > 40) state.publicEvents = state.publicEvents.slice(-40);
   }
 
   function addSpeechEvent(message, atMs) {
@@ -218,6 +249,10 @@ function createStatusTracker(options = {}) {
       state.phase = 'queued';
       state.roomPlayers = null;
       state.round = null;
+      state.roundHalf = null;
+      state.matchStage = '';
+      state.matchHeartbeat = null;
+      state.matchHeartbeatKey = '';
       state.matchResult = null;
       state.targetPlayers = parsed.targetPlayers;
       addPublicEvent('match', `Match queued: ${parsed.team1} vs ${parsed.team2} (${parsed.matchType})`, state.lastCommandAt);
@@ -279,6 +314,58 @@ function createStatusTracker(options = {}) {
         addPublicEvent('plugin', 'Force-closing Gorilla Tag after match', nowMs);
         return;
       }
+      const recovered = /^error \(recovered\)\s*(.*)$/i.exec(message);
+      if (recovered) {
+        addPublicEvent('plugin', 'Recovered error: ' + cleanText(recovered[1], 110), nowMs);
+        return;
+      }
+      const heartbeat = /^live heartbeat\s+(.*)$/i.exec(message);
+      if (heartbeat) {
+        addPublicEvent('plugin', 'Live: ' + cleanText(heartbeat[1], 120), nowMs);
+        return;
+      }
+      const matchHeartbeat = /^match heartbeat\s+([A-Za-z]+)\s+round=(\d+)\s+half=(\d+)\s+players=(\d+)\/(\d+)(?:\s+timer=([\d.]+)s)?/i.exec(message);
+      if (matchHeartbeat) {
+        const phaseName = matchHeartbeat[1];
+        const phaseKey = phaseName.toLowerCase();
+        const round = Math.trunc(Number(matchHeartbeat[2]) || 0);
+        const half = Math.trunc(Number(matchHeartbeat[3]) || 1);
+        const players = Math.trunc(Number(matchHeartbeat[4]) || 0);
+        const target = Math.trunc(Number(matchHeartbeat[5]) || 0) || state.targetPlayers || 0;
+        const timerSeconds = matchHeartbeat[6] != null ? Number(matchHeartbeat[6]) : null;
+        if (round) state.round = round;
+        state.roundHalf = half;
+        state.roomPlayers = players;
+        if (target) state.targetPlayers = target;
+        state.matchHeartbeat = {
+          at: event.at,
+          state: phaseName,
+          round: round || null,
+          half,
+          players,
+          targetPlayers: target,
+          timerSeconds: Number.isFinite(timerSeconds) ? timerSeconds : null,
+        };
+        if (/^(matchover|deepcheckhold)$/.test(phaseKey)) {
+          state.phase = 'complete';
+        } else if (/^(prematch|waitingforready)$/.test(phaseKey)) {
+          if (state.phase !== 'complete') state.phase = 'prematch';
+        } else if (/^(waitingforcolors|roundstarting|verifyingtags|roundlive|roundover)$/.test(phaseKey)) {
+          if (state.phase !== 'complete') state.phase = 'live';
+        }
+        // Keep the public feed for real state changes only; the latest heartbeat is always
+        // available in snapshot().matchHeartbeat so a silent host is still obvious.
+        const heartbeatKey = phaseKey + '|' + round + '|' + half;
+        if (heartbeatKey !== state.matchHeartbeatKey) {
+          state.matchHeartbeatKey = heartbeatKey;
+          const where = round
+            ? ` (round ${round}${half > 1 ? ` half ${half}` : ''})`
+            : '';
+          addPublicEvent('match',
+            `State: ${describeMatchState(phaseName)}${where} — ${players}/${target} players`, nowMs);
+        }
+        return;
+      }
       return;
     }
 
@@ -300,11 +387,62 @@ function createStatusTracker(options = {}) {
     }
 
     if (category === 'round') {
-      const round = /^round\s+(\d+)/i.exec(message);
-      if (round) {
-        state.round = Math.trunc(Number(round[1]) || 0);
-        state.phase = 'live';
-        addPublicEvent('round', `Round ${state.round} ready`, nowMs);
+      const header = /^round\s+(\d+)(?:\s+half\s+(\d+))?\b\s*(.*)$/i.exec(message);
+      if (!header) {
+        if (/^Waiting on the gazebo roof or table for:\s*/i.test(message)) {
+          const detail = message.replace(/^Waiting on the gazebo roof or table for:\s*/i, '');
+          if (state.phase !== 'complete') state.phase = 'live';
+          addPublicEvent('round', `Waiting for taggers: ${detail}`, nowMs);
+        } else if (/^color wait:\s*/i.test(message)) {
+          const detail = message.replace(/^color wait:\s*/i, '');
+          addPublicEvent('round', `Color codes: ${detail}`, nowMs);
+        } else if (/^tagger wait detail:/i.test(message)) {
+          // Detailed per-tagger positions stay in the cloud log, not the short public feed.
+        } else if (/^No\s+.+\s+players named with the team name/i.test(message)) {
+          addPublicEvent('round', message, nowMs);
+        } else if (message) {
+          addPublicEvent('round', message, nowMs);
+        }
+        return;
+      }
+
+      const roundNo = Math.trunc(Number(header[1]) || 0);
+      const halfNo = header[2] ? Math.trunc(Number(header[2]) || 1) : 1;
+      const rest = cleanText(header[3], 140);
+      state.round = roundNo;
+      state.roundHalf = halfNo;
+      if (state.phase !== 'complete') state.phase = 'live';
+      const label = header[2] ? `Round ${roundNo} half ${halfNo}` : `Round ${roundNo}`;
+
+      if (/^waiting for matching team color codes/i.test(rest)) {
+        state.matchStage = 'colors';
+        addPublicEvent('round', `${label}: waiting for matching color codes`, nowMs);
+      } else if (/^team color codes matched/i.test(rest)) {
+        state.matchStage = 'colors';
+        addPublicEvent('round', `${label}: color codes matched`, nowMs);
+      } else if (/^color check released/i.test(rest)) {
+        addPublicEvent('round', `${label}: color check released (${rest.replace(/^color check released\s*/i, '') || 'unreadable colors'})`, nowMs);
+      } else if (/^released (without a tagger position match|with the tag check unresolved)/i.test(rest)) {
+        addPublicEvent('round', `${label}: ${rest}`, nowMs);
+      } else if (/^ready; starting countdown/i.test(rest)) {
+        state.matchStage = 'countdown';
+        addPublicEvent('round', `${label}: taggers ready — starting countdown`, nowMs);
+      } else if (/^released; runners run/i.test(rest)) {
+        state.matchStage = 'live';
+        addPublicEvent('round', `${label}: live — runners run / taggers tag`, nowMs);
+      } else if (/^(ready; runners run|released;)/i.test(rest)) {
+        state.matchStage = 'live';
+        addPublicEvent('round', `${label}: live — runners run / taggers tag`, nowMs);
+      } else if (/^complete:\s*/i.test(rest)) {
+        state.matchStage = 'half-complete';
+        addPublicEvent('round', `${label} complete: ${rest.replace(/^complete:\s*/i, '')}`, nowMs);
+      } else if (/^tied; replaying/i.test(rest)) {
+        state.matchStage = 'tied';
+        addPublicEvent('round', `Round ${roundNo} tied; replaying`, nowMs);
+      } else if (rest) {
+        addPublicEvent('round', `${label}: ${rest}`, nowMs);
+      } else {
+        addPublicEvent('round', `${label} ready`, nowMs);
       }
       return;
     }
@@ -346,7 +484,33 @@ function createStatusTracker(options = {}) {
 
     if (category === 'cheat') {
       state.lastCheatAt = nowMs;
-      addPublicEvent('cheat', 'Suspicious clip sent to admins for review', nowMs);
+      const cheatMessage = cleanText(message, 160);
+      const finding = /^(.+?)\s*\[([^\]]+)\]$/.exec(cheatMessage);
+      if (finding && !/^(OBS|clip|capture|trying|recording|captured|cheat)\b/i.test(cheatMessage)) {
+        addPublicEvent('cheat',
+          `Suspicious activity detected: ${cleanText(finding[1], 40)} [${cleanText(finding[2], 60)}]`, nowMs);
+        return;
+      }
+      if (/^trying OBS replay/i.test(cheatMessage)) {
+        addPublicEvent('cheat', 'Cheat evidence: saving OBS Replay Buffer clip', nowMs);
+      } else if (/^OBS replay clip saved/i.test(cheatMessage) ||
+                 /^OBS replay saved/i.test(cheatMessage) ||
+                 /^OBS clip uploaded/i.test(cheatMessage)) {
+        addPublicEvent('cheat', 'Cheat evidence: OBS clip saved; uploading to admins', nowMs);
+      } else if (/^OBS (replay (unavailable|timeout)|alert error)/i.test(cheatMessage)) {
+        addPublicEvent('cheat', 'OBS replay unavailable; using in-game evidence clip', nowMs);
+      } else if (/^recording\b/i.test(cheatMessage)) {
+        // Intermediate capture start: keep the public feed readable.
+      } else if (/^captured\b/i.test(cheatMessage)) {
+        addPublicEvent('cheat', 'In-game evidence clip captured; uploading to admins', nowMs);
+      } else if (/^clip uploaded/i.test(cheatMessage)) {
+        addPublicEvent('cheat', 'Suspicious clip sent to admins for review', nowMs);
+      } else if (/^(clip upload failed|clip upload dropped|capture failed|OBS clip upload failed|OBS clip failed)/i.test(cheatMessage)) {
+        addPublicEvent('cheat', `Evidence clip failed: ${cheatMessage}`, nowMs);
+      } else {
+        addPublicEvent('cheat', `Cheat monitor: ${cheatMessage}`, nowMs);
+      }
+      return;
     }
   }
 
@@ -374,6 +538,8 @@ function createStatusTracker(options = {}) {
       targetPlayers: state.targetPlayers || state.session.targetPlayers || 0,
       playersJoined: state.roomPlayers,
       round: state.round,
+      roundHalf: state.roundHalf,
+      stage: state.matchStage || null,
       phase: state.phase,
       queuedAt: state.session.queuedAt,
     } : null;
@@ -391,6 +557,7 @@ function createStatusTracker(options = {}) {
       status,
       phase: state.phase,
       session,
+      matchHeartbeat: state.matchHeartbeat ? { ...state.matchHeartbeat } : null,
       lastMatch: result,
       events: state.publicEvents.slice(-12).reverse(),
       speech: speechSummary(),

@@ -437,6 +437,202 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     }
   }
 
+  // ---------------------------------------------------------------- OBS replay integration
+  {
+    const obsReplay = require('./obs-replay');
+    assert.strictEqual(obsReplay.getConfig({}).enabled, false);
+    assert.strictEqual(obsReplay.getConfig({}).url, 'ws://127.0.0.1:4455');
+    assert.strictEqual(obsReplay.getConfig({ OBS_WEBSOCKET_PASSWORD: 'pw' }).enabled, true);
+    assert.strictEqual(obsReplay.getConfig({ OBS_WEBSOCKET_PASSWORD: 'pw', OBS_WEBSOCKET_URL: 'http://bad' }).enabled, false);
+    const obsInfo = obsReplay.describeConfig(obsReplay.getConfig({
+      OBS_WEBSOCKET_URL: 'ws://127.0.0.1:4455', OBS_WEBSOCKET_PASSWORD: 'SuperSecretObsPassword',
+    }));
+    assert.ok(obsInfo.includes('enabled'));
+    assert.strictEqual(obsInfo.includes('SuperSecretObsPassword'), false, 'OBS password never shown');
+    // Known OBS WebSocket v5 Identify auth vector.
+    assert.strictEqual(
+      obsReplay.computeIdentifyAuth('secret', 'salt123', 'challenge456'),
+      'xgzgHJ5CaCNvrzkqxH6D2xMsV17ODXfIyB12Cj4aV1o=',
+    );
+
+    const obsConfig = { url: 'ws://127.0.0.1:4455', password: 'secret', validUrl: true, enabled: true };
+    const fakeFs = {
+      statSync(filePath) {
+        if (filePath === 'old-replay.mp4') return { isFile: () => true, size: 100, mtimeMs: 1000 };
+        if (filePath === 'new-replay.mp4') return { isFile: () => true, size: 1234, mtimeMs: 2000 };
+        throw new Error('missing');
+      },
+    };
+    function makeFakeObs(options = {}) {
+      return class FakeObsSocket {
+        constructor(url) {
+          this.url = url;
+          this.listeners = {};
+          this.closed = false;
+          this.currentPath = 'old-replay.mp4';
+          setTimeout(() => this.emit('message', {
+            data: JSON.stringify({
+              op: 0,
+              d: {
+                obsWebSocketVersion: '5.5.0',
+                rpcVersion: 1,
+                authentication: { challenge: 'challenge456', salt: 'salt123' },
+              },
+            }),
+          }), 0);
+        }
+        addEventListener(type, handler) {
+          (this.listeners[type] = this.listeners[type] || []).push(handler);
+        }
+        emit(type, event) {
+          for (const handler of (this.listeners[type] || [])) handler(event);
+        }
+        respond(requestId, result, comment = '', responseData = {}) {
+          setTimeout(() => this.emit('message', {
+            data: JSON.stringify({
+              op: 7,
+              d: { requestType: 'x', requestId, requestStatus: { result, code: result ? 100 : 604, comment }, responseData },
+            }),
+          }), 0);
+        }
+        send(raw) {
+          const msg = JSON.parse(raw);
+          if (msg.op === 1) {
+            assert.strictEqual(msg.d.rpcVersion, 1);
+            if (options.badAuth) {
+              setTimeout(() => this.emit('close', { code: 4009 }), 0);
+              return;
+            }
+            assert.strictEqual(
+              msg.d.authentication,
+              obsReplay.computeIdentifyAuth('secret', 'salt123', 'challenge456'),
+            );
+            setTimeout(() => this.emit('message', {
+              data: JSON.stringify({ op: 2, d: { negotiatedRpcVersion: 1 } }),
+            }), 0);
+            return;
+          }
+          if (msg.op === 6) {
+            const id = msg.d.requestId;
+            if (msg.d.requestType === 'GetLastReplayBufferReplay') {
+              this.respond(id, true, '', { savedReplayPath: this.currentPath });
+              return;
+            }
+            if (msg.d.requestType === 'SaveReplayBuffer') {
+              if (options.saveFails) {
+                this.respond(id, false, 'Replay buffer is not running');
+                return;
+              }
+              this.respond(id, true);
+              if (!options.neverEvents) {
+                setTimeout(() => {
+                  this.currentPath = 'new-replay.mp4';
+                  this.emit('message', {
+                    data: JSON.stringify({
+                      op: 5,
+                      d: {
+                        eventType: 'ReplayBufferSaved',
+                        eventData: { savedReplayPath: 'new-replay.mp4' },
+                      },
+                    }),
+                  });
+                }, 5);
+              }
+              return;
+            }
+          }
+        }
+        close() { this.closed = true; }
+      };
+    }
+
+    const saved = await obsReplay.saveReplayBuffer({
+      config: obsConfig,
+      WebSocketImpl: makeFakeObs(),
+      fsImpl: fakeFs,
+      timeoutMs: 1500,
+      pollMs: 20,
+    });
+    assert.strictEqual(saved.ok, true);
+    assert.strictEqual(saved.path, 'new-replay.mp4');
+    assert.strictEqual(saved.bytes, 1234);
+
+    const missingPassword = await obsReplay.saveReplayBuffer({
+      config: { ...obsConfig, password: '' },
+      WebSocketImpl: makeFakeObs(),
+      fsImpl: fakeFs,
+      timeoutMs: 1000,
+    });
+    assert.strictEqual(missingPassword.ok, false);
+    assert.ok(/password/i.test(missingPassword.reason));
+
+    const rejectedAuth = await obsReplay.saveReplayBuffer({
+      config: obsConfig,
+      WebSocketImpl: makeFakeObs({ badAuth: true }),
+      fsImpl: fakeFs,
+      timeoutMs: 1000,
+    });
+    assert.strictEqual(rejectedAuth.ok, false);
+    assert.ok(/rejected the password/i.test(rejectedAuth.reason));
+
+    const inactive = await obsReplay.saveReplayBuffer({
+      config: obsConfig,
+      WebSocketImpl: makeFakeObs({ saveFails: true }),
+      fsImpl: fakeFs,
+      timeoutMs: 1000,
+      pollMs: 20,
+    });
+    assert.strictEqual(inactive.ok, false);
+    assert.ok(/could not save/i.test(inactive.reason));
+    assert.ok(inactive.reason.includes('not running'));
+
+    const noEvent = await obsReplay.saveReplayBuffer({
+      config: obsConfig,
+      WebSocketImpl: makeFakeObs({ neverEvents: true }),
+      fsImpl: {
+        statSync: () => ({ isFile: () => true, size: 100, mtimeMs: 1000 }),
+      },
+      timeoutMs: 250,
+      pollMs: 20,
+    });
+    assert.strictEqual(noEvent.ok, false, 'stale replay path is never accepted as a new save');
+
+    // FFmpeg transcode path (skipped if FFmpeg is not installed on the test machine).
+    if (clipEncode.findFfmpeg()) {
+      const { spawnSync } = require('child_process');
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'autoref-obs-test-'));
+      const inputPath = path.join(tmpDir, 'source.mp4');
+      try {
+        const made = spawnSync(clipEncode.findFfmpeg(), [
+          '-hide_banner', '-loglevel', 'error', '-y',
+          '-f', 'lavfi', '-i', 'testsrc=size=320x180:rate=15:duration=1',
+          '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '3000k', '-pix_fmt', 'yuv420p',
+          inputPath,
+        ], { windowsHide: true, timeout: 30000 });
+        assert.strictEqual(made.status, 0, 'test source video created');
+        const transcoded = await clipEncode.encodeVideoFile(inputPath, {
+          maxBytes: 120 * 1024,
+          attempts: [
+            { crf: 20, width: 320, height: 180 },
+            { crf: 42, width: 160, height: 90 },
+          ],
+        });
+        assert.strictEqual(transcoded.ext, 'mp4');
+        assert.strictEqual(transcoded.contentType, 'video/mp4');
+        assert.strictEqual(transcoded.encoder, 'ffmpeg-obs');
+        assert.ok(transcoded.buffer.length > 100);
+        assert.ok(transcoded.buffer.length <= 120 * 1024, 'OBS transcode respects the size cap');
+        assert.ok(transcoded.buffer.includes(Buffer.from('ftyp')), 'valid MP4 container');
+        await assert.rejects(
+          () => clipEncode.encodeVideoFile(path.join(tmpDir, 'missing.mp4')),
+          /missing or empty/,
+        );
+      } finally {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { }
+      }
+    }
+  }
+
   // ---------------------------------------------------------------- live team sync
   {
     const rawLeague = league.load();
@@ -1137,6 +1333,11 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     snap = tracker.snapshot();
     assert.strictEqual(snap.status, 'live');
     assert.strictEqual(snap.session.round, 2);
+    tracker.noteEvent('plugin: live heartbeat Round 2 half 1 20.0/240s ended=False');
+    tracker.noteEvent('plugin: error (recovered) live tag check: collection was modified');
+    snap = tracker.snapshot();
+    assert.ok(snap.events.some((e) => e.category === 'plugin' && e.message.includes('Live: Round 2 half 1 20.0/240s')));
+    assert.ok(snap.events.some((e) => e.category === 'plugin' && e.message.includes('Recovered error: live tag check')));
     tracker.noteEvent('plugin: match won 5-3; force-closing Gorilla Tag');
     snap = tracker.snapshot();
     assert.strictEqual(snap.status, 'complete');
@@ -1182,6 +1383,80 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     clock += 1000;
   }
 
+  // ---------------------------------------------------------------- status round/cheat/heartbeat mapping
+  {
+    let clock = 1700000000000;
+    const tracker = createStatusTracker({ onlineWindowMs: 5000, now: () => clock });
+    tracker.noteAgentPoll({ game: true, mod: true });
+    tracker.setCommand('999|JOIN:ABCD:5:TEST:TEST1:0:Seeding');
+    tracker.noteEvent('command: JOIN ABCD | TEST vs TEST1 | target=5 | Seeding');
+    tracker.noteEvent('plugin: AutoRef 3.30.0 loaded');
+    tracker.noteEvent('plugin: match heartbeat WaitingForColors round=1 half=2 players=4/5');
+    let snap = tracker.snapshot();
+    assert.strictEqual(snap.session.round, 1);
+    assert.strictEqual(snap.session.roundHalf, 2);
+    assert.strictEqual(snap.matchHeartbeat.state, 'WaitingForColors');
+    assert.strictEqual(snap.matchHeartbeat.players, 4);
+    assert.strictEqual(snap.matchHeartbeat.targetPlayers, 5);
+    assert.ok(snap.events.some((e) => e.category === 'match' && e.message.includes('waiting for matching colors')));
+    assert.strictEqual(JSON.stringify(snap).includes('ABCD'), false);
+
+    tracker.noteEvent('round: round 1 half 2 waiting for matching team color codes');
+    tracker.noteEvent('round: color wait: TEST1 color codes do not match (expected 9,9,9): TEST1ZYRUS');
+    tracker.noteEvent('round: round 1 half 2 team color codes matched');
+    tracker.noteEvent('round: round 1 half 2 ready; starting countdown');
+    tracker.noteEvent('round: round 1 half 2 released; runners run / taggers tag');
+    snap = tracker.snapshot();
+    assert.ok(snap.events.some((e) => e.message === 'Round 1 half 2: waiting for matching color codes'));
+    assert.ok(snap.events.some((e) => e.message.includes('Color codes: TEST1 color codes do not match')));
+    assert.ok(snap.events.some((e) => e.message === 'Round 1 half 2: color codes matched'));
+    assert.ok(snap.events.some((e) => e.message === 'Round 1 half 2: taggers ready — starting countdown'));
+    assert.ok(snap.events.some((e) => e.message === 'Round 1 half 2: live — runners run / taggers tag'));
+    assert.strictEqual(snap.matchHeartbeat.state, 'WaitingForColors');
+
+    tracker.noteEvent('plugin: match heartbeat RoundLive round=1 half=2 players=4/5 timer=20.5s');
+    snap = tracker.snapshot();
+    assert.strictEqual(snap.matchHeartbeat.state, 'RoundLive');
+    assert.strictEqual(snap.matchHeartbeat.timerSeconds, 20.5);
+    assert.ok(snap.events.some((e) => e.message.includes('round live (round 1 half 2)')));
+
+    tracker.noteEvent('round: Waiting on the gazebo roof or table for: 1 player: TESTSOVA');
+    tracker.noteEvent('round: tagger wait detail: roofY=8.3 tableMinY=2.9 | TESTSOVA=(0,0,0) in=no');
+    snap = tracker.snapshot();
+    const detailShown = snap.events.some((e) => e.message.includes('tagger wait detail'));
+    assert.strictEqual(detailShown, false, 'per-tagger diagnostics stay out of the public feed');
+    assert.ok(snap.events.some((e) => e.message === 'Waiting for taggers: 1 player: TESTSOVA'));
+
+    tracker.noteEvent('round: round 1 half 2 complete: all runners tagged');
+    snap = tracker.snapshot();
+    assert.ok(snap.events.some((e) => e.message === 'Round 1 half 2 complete: all runners tagged'));
+
+    tracker.noteEvent('cheat: TESTSOVA [flight]');
+    tracker.noteEvent('cheat: trying OBS replay for TESTSOVA');
+    tracker.noteEvent('cheat: OBS replay unavailable for TESTSOVA (HTTP 500); recording in-game clip');
+    tracker.noteEvent('cheat: recording 640x360@10 for TESTSOVA');
+    tracker.noteEvent('cheat: captured 80 frames 640x360@10 for TESTSOVA');
+    tracker.noteEvent('cheat: clip uploaded: clip-1.json');
+    tracker.noteEvent('cheat: OBS clip uploaded for TESTSOVA [flight]');
+    snap = tracker.snapshot();
+    assert.ok(snap.events.some((e) => e.message === 'Suspicious activity detected: TESTSOVA [flight]'));
+    assert.ok(snap.events.some((e) => e.message.includes('saving OBS Replay Buffer clip')));
+    assert.ok(snap.events.some((e) => e.message.includes('OBS replay unavailable; using in-game evidence clip')));
+    assert.ok(snap.events.some((e) => e.message.includes('In-game evidence clip captured')));
+    assert.ok(snap.events.some((e) => e.message === 'Suspicious clip sent to admins for review'));
+    assert.ok(snap.events.some((e) => e.message.includes('OBS clip saved; uploading to admins')));
+    // Repeating the same mapped line inside 20s does not flood the 12-item public feed.
+    const before = tracker.snapshot().events.length;
+    for (let i = 0; i < 5; i++) tracker.noteEvent('cheat: clip uploaded: clip-1.json');
+    assert.strictEqual(tracker.snapshot().events.length, before);
+
+    tracker.noteEvent('plugin: match heartbeat MatchOver round=1 half=2 players=5/5');
+    snap = tracker.snapshot();
+    assert.strictEqual(snap.status, 'complete');
+    assert.strictEqual(snap.matchHeartbeat.state, 'MatchOver');
+    clock += 1000;
+  }
+
   // ---------------------------------------------------------------- public API live payloads
   {
     const { handleSiteApi } = require('./site-api');
@@ -1204,6 +1479,7 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     tracker.setCommand('789|JOIN:WXYZ:8:FATE:Pure:0:Seeding');
     tracker.noteEvent('plugin: AutoRef 3.20.0 loaded');
     tracker.noteEvent('round: round 1 ready; runners run / taggers tag');
+    tracker.noteEvent('plugin: match heartbeat RoundLive round=1 half=1 players=5/5 timer=12.0s');
     tracker.noteEvent('speech: prewarm ready 6/6 lines cached');
     tracker.noteEvent('speech: say Test line');
     tracker.noteEvent('speech: heartbeat "Test line" t=0.35s frames=5');
@@ -1217,6 +1493,9 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     const autorefBody = JSON.parse(autorefRes.body);
     assert.strictEqual(autorefBody.status, 'live');
     assert.strictEqual(autorefBody.session.team1, 'FATE');
+    assert.strictEqual(autorefBody.session.roundHalf, 1);
+    assert.strictEqual(autorefBody.matchHeartbeat.state, 'RoundLive');
+    assert.strictEqual(autorefBody.matchHeartbeat.timerSeconds, 12);
     assert.strictEqual(autorefBody.botOnline, true);
     assert.strictEqual(JSON.stringify(autorefBody).includes('WXYZ'), false);
     assert.strictEqual(autorefBody.speech.lastSay, 'say Test line');
@@ -1248,6 +1527,8 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(healthBody.autorefStatus, 'live');
     assert.strictEqual(healthBody.currentMatch.team1, 'FATE');
     assert.strictEqual(healthBody.pluginVersion, '3.20.0');
+    assert.strictEqual(healthBody.currentMatch.roundHalf, 1);
+    assert.strictEqual(healthBody.matchHeartbeat.state, 'RoundLive');
     assert.strictEqual(healthBody.speech.lastSay, 'say Test line');
     assert.ok(Array.isArray(healthBody.speechEvents) && healthBody.speechEvents.length === 3);
     assert.ok(healthBody.league && healthBody.league.teams >= 28);

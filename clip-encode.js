@@ -337,6 +337,123 @@ function encodeMp4(frames, width, height, fps, ffmpegPath, frameFormat = 'rgb332
   });
 }
 
+// Progressive quality/size tries for OBS replay files. Discord and the cloud
+// accept at most 8 MiB, so each attempt is measured and the next one is smaller
+// if needed. Audio is dropped so unrelated desktop audio never reaches admins.
+const OBS_VIDEO_ATTEMPTS = [
+  { crf: 23, width: 1280, height: 720 },
+  { crf: 27, width: 1280, height: 720 },
+  { crf: 31, width: 960, height: 540 },
+  { crf: 35, width: 854, height: 480 },
+  { crf: 39, width: 640, height: 360 },
+  { crf: 42, width: 426, height: 240 },
+];
+
+function runFfmpeg(args, timeoutMs) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(args[0], args.slice(1), {
+        stdio: ['ignore', 'ignore', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (err) {
+      resolve({ code: -1, stderr: (err && err.message) || String(err) });
+      return;
+    }
+    let stderr = '';
+    let settled = false;
+    const finish = (code, error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stderr: error || stderr });
+    };
+    const timer = setTimeout(() => {
+      try { child.kill(); } catch { }
+      finish(-1, 'FFmpeg timed out');
+    }, timeoutMs);
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 2000) stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => finish(-1, (err && err.message) || String(err)));
+    child.on('close', (code) => finish(code, ''));
+  });
+}
+
+/**
+ * Transcodes an OBS replay MP4 to a browser/Discord-friendly H.264 MP4 capped
+ * at maxBytes (default 8 MiB). Tries progressively lower bitrate/resolution
+ * until the output fits. Returns { buffer, ext, contentType, encoder, width,
+ * height, crf }. Throws when FFmpeg is missing or cannot fit the clip.
+ */
+async function encodeVideoFile(inputPath, options = {}) {
+  const ffmpeg = options.ffmpegPath || findFfmpeg();
+  if (!ffmpeg) throw new Error('FFmpeg is required to encode OBS replay clips.');
+  let inputStat;
+  try { inputStat = fs.statSync(inputPath); } catch { }
+  if (!inputStat || !inputStat.isFile() || inputStat.size <= 0)
+    throw new Error('OBS replay file is missing or empty.');
+
+  const maxBytes = Number(options.maxBytes) > 0 ? Number(options.maxBytes) : 8 * 1024 * 1024;
+  const attempts = Array.isArray(options.attempts) && options.attempts.length
+    ? options.attempts
+    : OBS_VIDEO_ATTEMPTS;
+  const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 120000;
+  let lastSize = 0;
+  let lastError = '';
+
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    const outputPath = path.join(os.tmpdir(),
+      `autoref-obs-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.mp4`);
+    const scale = `scale=${attempt.width}:${attempt.height}:force_original_aspect_ratio=decrease:force_divisible_by=2,format=yuv420p`;
+    const args = [
+      ffmpeg,
+      '-hide_banner',
+      '-nostdin',
+      '-loglevel', 'error',
+      '-y',
+      '-i', inputPath,
+      '-an',
+      '-vf', scale,
+      '-c:v', 'libx264',
+      '-preset', options.preset || 'fast',
+      '-crf', String(attempt.crf),
+      '-profile:v', 'high',
+      '-level', '4.0',
+      '-movflags', '+faststart',
+      outputPath,
+    ];
+    const result = await runFfmpeg(args, timeoutMs);
+    let output = null;
+    try {
+      if (result.code === 0 && fs.existsSync(outputPath)) {
+        const stat = fs.statSync(outputPath);
+        if (stat.size > 100 && stat.size <= maxBytes) output = fs.readFileSync(outputPath);
+        else lastSize = stat.size;
+      }
+    } catch { }
+    try { if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath); } catch { }
+    if (result.code !== 0) lastError = result.stderr || ('FFmpeg exited with code ' + result.code);
+    if (output) {
+      return {
+        buffer: output,
+        ext: 'mp4',
+        contentType: 'video/mp4',
+        encoder: 'ffmpeg-obs',
+        width: attempt.width,
+        height: attempt.height,
+        crf: attempt.crf,
+      };
+    }
+  }
+  if (lastSize > maxBytes) {
+    throw new Error('OBS replay is too large to compress under ' + maxBytes + ' bytes (last ' + lastSize + ').');
+  }
+  throw new Error('FFmpeg could not transcode the OBS replay' + (lastError ? ': ' + lastError.slice(0, 200) : '.'));
+}
+
 /**
  * Encodes frames to H.264 MP4 with FFmpeg. GIF encoding is only used when a
  * caller explicitly passes { allowGif: true }; the AutoRef agent never does,
@@ -389,5 +506,7 @@ module.exports = {
   findFfmpeg,
   resetFfmpegCache,
   encodeMp4,
+  encodeVideoFile,
+  OBS_VIDEO_ATTEMPTS,
   encodeClip,
 };

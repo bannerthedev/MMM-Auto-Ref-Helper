@@ -9,6 +9,7 @@ const http = require('http');
 const { gorillaTagRunning, launchGorillaTag, STEAM_URI } = require('./game-control');
 const { restampForStartup, parseCommand, isFreshJoin } = require('./command-state');
 const clipEncode = require('./clip-encode');
+const obsReplay = require('./obs-replay');
 
 const ENV_PATH = path.join(__dirname, '.env');
 require('dotenv').config({ path: ENV_PATH, override: true, quiet: true });
@@ -28,6 +29,11 @@ const PLUGIN_ONLINE_WINDOW_MS = 5000;
 const CHEAT_CLIP_BODY_LIMIT = 64 * 1024 * 1024;
 const CHEAT_CLIP_MAX_FRAMES = 80;
 const CHEAT_CLIP_MAX_RAW_BYTES = 48 * 1024 * 1024;
+const CHEAT_CLIP_MAX_BYTES = 8 * 1024 * 1024;
+const CHEAT_ALERT_BODY_LIMIT = 16 * 1024;
+const OBS_CONFIG = obsReplay.getConfig(process.env);
+let obsLastResult = '';
+let obsProcessing = Promise.resolve();
 
 if (!BOT_URL || !/^https?:\/\//i.test(BOT_URL)) {
   console.error('Missing RAILWAY_URL (or BOT_URL), e.g. https://your-bot.up.railway.app');
@@ -280,8 +286,7 @@ async function forwardCheatClip(req, res) {
     return;
   }
 
-  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-  const filename = `cheat-${slugPart(clip.reasons[0], 24)}-${slugPart(clip.player, 24)}-${stamp}.${encoded.ext}`;
+  const filename = cheatFilename(clip.reasons, clip.player, encoded.ext);
   const metadata = {
     player: clip.player,
     reasons: clip.reasons,
@@ -297,13 +302,33 @@ async function forwardCheatClip(req, res) {
     frameFormat: clip.frameFormat,
     encoder: encoded.encoder,
   };
+  const uploaded = await uploadCheatClipToCloud({ filename, encoded, metadata });
+  if (uploaded.summary) {
+    console.log(`[agent] Cheat clip forwarded (${encoded.encoder}, ${encoded.buffer.length} bytes, ` +
+      `${clip.frames.length} frames): HTTP ${uploaded.status}${uploaded.summary}`);
+  } else {
+    console.warn(`[agent] Cheat clip forward failed: ${uploaded.error}`);
+  }
+  res.writeHead(uploaded.status, {
+    'Content-Type': uploaded.contentType,
+    'Cache-Control': 'no-store',
+  });
+  res.end(uploaded.text);
+}
+
+function cheatFilename(reasons, player, ext) {
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const reason = Array.isArray(reasons) && reasons.length ? reasons[0] : 'cheating';
+  return `cheat-${slugPart(reason, 24)}-${slugPart(player, 24)}-${stamp}.${ext}`;
+}
+
+async function uploadCheatClipToCloud({ filename, encoded, metadata }) {
   const forwardBody = JSON.stringify({
     filename,
     contentType: encoded.contentType,
     clipBase64: encoded.buffer.toString('base64'),
     metadata,
   });
-
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 60000);
   try {
@@ -324,20 +349,173 @@ async function forwardCheatClip(req, res) {
       if (data && data.posted) summary = ` posted=${data.filename || filename}`;
       else if (data && data.error) summary = ` error=${cleanAgentText(data.error, 120)}`;
     } catch { }
-    console.log(`[agent] Cheat clip forwarded (${encoded.encoder}, ${encoded.buffer.length} bytes, ` +
-      `${clip.frames.length} frames): HTTP ${response.status}${summary}`);
-    res.writeHead(response.status, {
-      'Content-Type': response.headers.get('content-type') || 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    });
-    res.end(text);
+    return {
+      status: response.status,
+      text,
+      contentType: response.headers.get('content-type') || 'application/json; charset=utf-8',
+      summary,
+      error: '',
+      ok: response.ok,
+    };
   } catch (err) {
     clearTimeout(timer);
     const message = err && err.name === 'AbortError' ? 'railway timed out' : (err && err.message) || String(err);
-    console.warn(`[agent] Cheat clip forward failed: ${message}`);
-    res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify({ error: 'Could not reach the MMM cloud bot: ' + message }));
+    return {
+      status: 502,
+      text: JSON.stringify({ error: 'Could not reach the MMM cloud bot: ' + message }),
+      contentType: 'application/json; charset=utf-8',
+      summary: '',
+      error: message,
+      ok: false,
+    };
   }
+}
+
+function decodeCheatAlertPayload(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+    throw Object.assign(new Error('Cheat alert payload must be a JSON object.'), { status: 400 });
+  const reasons = Array.isArray(payload.reasons)
+    ? payload.reasons.map((r) => cleanAgentText(r, 40)).filter(Boolean).slice(0, 8)
+    : [];
+  if (!reasons.length) reasons.push('cheating');
+  return {
+    player: cleanAgentText(payload.player, 80) || 'Unknown Player',
+    reasons,
+    detail: cleanAgentText(payload.detail, 300),
+    team1: cleanAgentText(payload.team1, 80),
+    team2: cleanAgentText(payload.team2, 80),
+    roomCode: cleanAgentText(payload.roomCode, 40),
+    recordedAt: cleanAgentText(payload.recordedAt, 40) || new Date().toISOString(),
+    pluginVersion: cleanAgentText(payload.pluginVersion, 40),
+  };
+}
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+
+async function postAgentEvent(line) {
+  const text = cleanAgentText(line, 400);
+  if (!text) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    await fetch(`${BOT_URL}/agent/event`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${AGENT_TOKEN}`,
+        'Content-Type': 'text/plain; charset=utf-8',
+      },
+      body: text,
+      signal: controller.signal,
+    });
+  } catch { }
+  finally {
+    clearTimeout(timer);
+  }
+}
+
+async function processObsReplay(savedPath, metadata) {
+  const player = cleanAgentText(metadata.player, 40) || 'Unknown Player';
+  obsLastResult = `transcoding replay for ${player}`;
+  try {
+    const encoded = await clipEncode.encodeVideoFile(savedPath, { maxBytes: CHEAT_CLIP_MAX_BYTES });
+    const clipMetadata = {
+      player: metadata.player,
+      reasons: metadata.reasons,
+      detail: metadata.detail,
+      team1: metadata.team1,
+      team2: metadata.team2,
+      roomCode: metadata.roomCode,
+      recordedAt: metadata.recordedAt,
+      durationSeconds: 0,
+      fps: 0,
+      width: encoded.width,
+      height: encoded.height,
+      frameFormat: 'obs',
+      encoder: encoded.encoder,
+    };
+    const filename = cheatFilename(metadata.reasons, metadata.player, encoded.ext);
+    const uploaded = await uploadCheatClipToCloud({ filename, encoded, metadata: clipMetadata });
+    if (uploaded.summary) {
+      console.log(`[agent] OBS cheat clip forwarded (${encoded.encoder}, ${encoded.buffer.length} bytes): ` +
+        `HTTP ${uploaded.status}${uploaded.summary}`);
+    }
+    if (uploaded.ok) {
+      obsLastResult = `uploaded replay for ${player}`;
+      await postAgentEvent(`cheat: OBS clip uploaded for ${player} [${metadata.reasons.join(', ')}]`);
+    } else {
+      const detail = uploaded.summary
+        ? uploaded.summary.trim()
+        : (uploaded.error || `HTTP ${uploaded.status}`);
+      obsLastResult = `upload failed for ${player}: ${cleanAgentText(detail, 120)}`;
+      console.warn(`[agent] OBS cheat clip upload failed for ${player}: ${cleanAgentText(detail, 160)}`);
+      await postAgentEvent(`cheat: OBS clip upload failed for ${player} (${cleanAgentText(detail, 100)})`);
+    }
+  } catch (err) {
+    const message = cleanAgentText((err && err.message) || String(err), 160);
+    obsLastResult = `failed for ${player}: ${cleanAgentText(message, 120)}`;
+    console.warn(`[agent] OBS cheat clip failed for ${player}: ${message}`);
+    await postAgentEvent(`cheat: OBS clip failed for ${player}: ${cleanAgentText(message, 100)}`);
+  }
+}
+
+async function handleCheatAlert(req, res) {
+  let metadata;
+  try {
+    const raw = await readRequestBody(req, CHEAT_ALERT_BODY_LIMIT, 'Cheat alert');
+    metadata = decodeCheatAlertPayload(JSON.parse(raw));
+  } catch (err) {
+    const status = err && err.status ? err.status : 400;
+    sendJson(res, status, { ok: false, accepted: false, error: 'Cheat alert must be valid JSON.' });
+    return;
+  }
+
+  const player = cleanAgentText(metadata.player, 40) || 'Unknown Player';
+  const reasonSummary = metadata.reasons.map((r) => cleanAgentText(r, 20)).filter(Boolean).join(', ');
+  const postCheatEvent = (line) => {
+    // Never delay the plugin response while forwarding diagnostics to the cloud log.
+    postAgentEvent(line).catch(() => { });
+  };
+
+  if (!clipEncode.findFfmpeg()) {
+    const reason = 'FFmpeg is missing on the host';
+    obsLastResult = 'not accepted: ' + reason;
+    console.warn(`[agent] OBS replay skipped for ${player}: ${reason}`);
+    sendJson(res, 200, { ok: true, accepted: false, reason });
+    postCheatEvent(`cheat: OBS replay unavailable for ${player}: ${reason}`);
+    return;
+  }
+  if (!OBS_CONFIG.enabled) {
+    const reason = !OBS_CONFIG.validUrl
+      ? 'OBS_WEBSOCKET_URL is invalid'
+      : 'OBS Replay Buffer is not configured (set OBS_WEBSOCKET_PASSWORD in .env)';
+    obsLastResult = 'not accepted: ' + reason;
+    sendJson(res, 200, { ok: true, accepted: false, reason });
+    postCheatEvent(`cheat: OBS replay unavailable for ${player}: ${reason}`);
+    return;
+  }
+
+  const result = await obsReplay.saveReplayBuffer({ config: OBS_CONFIG });
+  if (!result.ok) {
+    const reason = cleanAgentText(result.reason, 140) || 'unknown OBS error';
+    console.warn(`[agent] OBS replay unavailable for ${player}: ${reason}; ` +
+      'plugin will record the in-game fallback clip');
+    obsLastResult = 'not accepted: ' + cleanAgentText(reason, 120);
+    sendJson(res, 200, { ok: true, accepted: false, reason: result.reason });
+    postCheatEvent(`cheat: OBS replay unavailable for ${player}: ${reason}`);
+    return;
+  }
+
+  console.log(`[agent] OBS replay saved for ${player} (${result.bytes} bytes); ` +
+    `uploading to cheat webhook for [${reasonSummary}]`);
+  obsLastResult = `saved replay for ${player}`;
+  sendJson(res, 200, { ok: true, accepted: true, source: 'obs' });
+  postCheatEvent(`cheat: OBS replay saved for ${player} [${reasonSummary}]`);
+  obsProcessing = obsProcessing
+    .then(() => processObsReplay(result.path, metadata))
+    .catch((err) => console.warn('[agent] OBS processing queue failed:', err && err.message ? err.message : err));
 }
 
 function readRequestBody(req, limitBytes, label = 'Request') {
@@ -500,23 +678,7 @@ async function forwardEvent(req, res) {
   console.log(`[plugin] ${line}`);
   res.writeHead(204, { 'Cache-Control': 'no-store' });
   res.end();
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 4000);
-  try {
-    await fetch(`${BOT_URL}/agent/event`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${AGENT_TOKEN}`,
-        'Content-Type': 'text/plain; charset=utf-8',
-      },
-      body: line,
-      signal: controller.signal,
-    });
-  } catch { }
-  finally {
-    clearTimeout(timer);
-  }
+  await postAgentEvent(line);
 }
 
 const server = http.createServer((req, res) => {
@@ -574,6 +736,18 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'POST' && (url.pathname === '/autoref/cheat-alert' || url.pathname === '/cheat-alert')) {
+    handleCheatAlert(req, res).catch((err) => {
+      console.error('[agent] Cheat alert handler failed:', err);
+      if (!res.headersSent) {
+        sendJson(res, 500, { ok: false, accepted: false, error: 'Could not process cheat alert.' });
+      } else {
+        res.end();
+      }
+    });
+    return;
+  }
+
   if (req.method === 'POST' && (url.pathname === '/autoref/cheat-clip' || url.pathname === '/cheat-clip')) {
     forwardCheatClip(req, res).catch((err) => {
       console.error('[agent] Cheat clip handler failed:', err);
@@ -612,7 +786,9 @@ const server = http.createServer((req, res) => {
       `Cloud bot: ${BOT_URL}\n` +
       `Cloud connected: ${connected}\n` +
       `Gorilla Tag running: ${lastGameRunning}\n` +
-      `Plugin online: ${pluginIsOnline()}\n`,
+      `Plugin online: ${pluginIsOnline()}\n` +
+      `${obsReplay.describeConfig(OBS_CONFIG)}\n` +
+      (obsLastResult ? `OBS last: ${obsLastResult}\n` : ''),
     );
     return;
   }
@@ -635,6 +811,7 @@ server.listen(PORT, HOST, () => {
   console.log(`[agent] Serving plugin at http://${HOST}:${PORT}/command`);
   console.log(`[agent] Polling cloud bot at ${BOT_URL}/agent/command`);
   console.log(`[agent] Cheat clips: ${ffmpeg ? 'MP4 via FFmpeg' : 'FFmpeg MISSING - MP4 clips cannot be sent; run setup to install FFmpeg'}`);
+  console.log(`[agent] ${obsReplay.describeConfig(OBS_CONFIG)}`);
 });
 
 let polling = false;

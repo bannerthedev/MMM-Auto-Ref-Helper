@@ -213,7 +213,7 @@ try {
         $InstallDir = Join-Path $env:LOCALAPPDATA 'MMM Auto Ref Helper'
     }
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-    foreach ($file in @('agent.js', 'clip-encode.js', 'game-control.js', 'command-state.js', 'package.json', 'package-lock.json')) {
+    foreach ($file in @('agent.js', 'clip-encode.js', 'obs-replay.js', 'game-control.js', 'command-state.js', 'package.json', 'package-lock.json')) {
         $src = Join-Path $sourceHelper $file
         if (-not (Test-Path $src)) { Stop-Setup ("Missing helper file: " + $file) }
         Copy-Item -Path $src -Destination (Join-Path $InstallDir $file) -Force
@@ -225,7 +225,13 @@ try {
         Copy-Item -Path $envSrc -Destination $envDst -Force
     }
 
-    $config = @{ RAILWAY_URL = ''; AGENT_TOKEN = ''; LOCAL_PORT = '38471' }
+    $config = @{
+        RAILWAY_URL = ''
+        AGENT_TOKEN = ''
+        LOCAL_PORT = '38471'
+        OBS_WEBSOCKET_URL = 'ws://127.0.0.1:4455'
+        OBS_WEBSOCKET_PASSWORD = ''
+    }
     if (Test-Path $envDst) {
         foreach ($line in (Get-Content -Path $envDst -ErrorAction SilentlyContinue)) {
             if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$') {
@@ -345,11 +351,14 @@ try {
     }
     $config['FFMPEG_PATH'] = $ffmpegExe
 
+    if (-not $config['OBS_WEBSOCKET_URL']) { $config['OBS_WEBSOCKET_URL'] = 'ws://127.0.0.1:4455' }
     $envLines = @(
         ('RAILWAY_URL=' + $railwayValue),
         ('AGENT_TOKEN=' + $tokenValue),
         ('LOCAL_PORT=' + $config['LOCAL_PORT']),
-        ('FFMPEG_PATH="' + ([string]$config['FFMPEG_PATH']).Replace('"', '') + '"')
+        ('FFMPEG_PATH="' + ([string]$config['FFMPEG_PATH']).Replace('"', '') + '"'),
+        ('OBS_WEBSOCKET_URL=' + $config['OBS_WEBSOCKET_URL']),
+        ('OBS_WEBSOCKET_PASSWORD="' + ([string]$config['OBS_WEBSOCKET_PASSWORD']).Replace('"', '') + '"')
     )
     Set-Content -Path $envDst -Value $envLines -Encoding ASCII
     Write-Ok $envDst

@@ -172,6 +172,19 @@ Add-Line ("  AGENT_TOKEN present: " + (-not [string]::IsNullOrWhiteSpace($agentT
 Add-Line ("  LOCAL_PORT: " + [string]$envMap['LOCAL_PORT'])
 $ffmpeg = [string]$envMap['FFMPEG_PATH']
 Add-Line ("  FFMPEG_PATH: " + $ffmpeg + " exists=" + $(if ($ffmpeg) { Test-Path -LiteralPath $ffmpeg } else { $false }))
+$obsUrl = [string]$envMap['OBS_WEBSOCKET_URL']
+$obsPassword = [string]$envMap['OBS_WEBSOCKET_PASSWORD']
+Add-Line ("  OBS_WEBSOCKET_URL: " + $obsUrl + " OBS_WEBSOCKET_PASSWORD present=" + (-not [string]::IsNullOrWhiteSpace($obsPassword)))
+try {
+    $localStatus = Invoke-WebRequest -Uri 'http://127.0.0.1:38471/' -UseBasicParsing -TimeoutSec 3
+    if ($localStatus.Content) {
+        foreach ($line in (($localStatus.Content -split "`r?`n") | Where-Object { $_ -match 'OBS ' })) {
+            Add-Line ('  Local agent: ' + $line.Trim())
+        }
+    }
+} catch {
+    Add-Line '  Local agent status: not reachable on 127.0.0.1:38471'
+}
 $nodeProcs = @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'agent\.js' })
 Add-Line ("Helper node processes: " + $nodeProcs.Count)
 foreach ($proc in $nodeProcs) { Add-Line ("  PID " + $proc.ProcessId + " " + $proc.CommandLine) }
@@ -227,4 +240,3 @@ if ($uploaded) {
 if ($Host.Name -eq 'ConsoleHost') {
     try { Read-Host 'Press Enter to close' | Out-Null } catch { }
 }
-

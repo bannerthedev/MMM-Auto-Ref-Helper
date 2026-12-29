@@ -57,9 +57,11 @@ The same Railway service also serves the MMM League website API:
 
 ### Automatic cheating detection and clips
 
-The AutoRef plugin watches remote rigs at ~10 Hz (`[Cheat] DetectCheating = true`, `CooldownSeconds = 60`) and raises a conservative finding for sustained impossible movement: under-map, flying, repeated large teleports, impossible horizontal speed, impossible upward launch, stretched arms or abnormal scale. Every rule requires a grace period plus sustained violation so normal sliding, crouch jumps, low-Hz jumps and platform movement are not flagged.
+The AutoRef plugin watches remote rigs at ~10 Hz (`[Cheat] DetectCheating = true`, `CooldownSeconds = 60`) and raises a conservative finding for impossible movement: under-map, flying, repeated large or blink teleports, impossible horizontal speed, impossible upward launch, fast vertical ascent (wall-glide / Rec Rooming), grounded PSAing / surface gliding (`surface_speed`), repeated crouch-jump / boosted launches (`high_jump`), stretched arms or abnormal scale. Every rule requires a grace period plus sustained or repeated evidence so normal sliding, crouch jumps, low-Hz jumps and platform movement are not flagged. PSAing uses a rolling evidence window with trimmed speed/hand percentiles that tolerates 10 Hz jitter, short sample dropouts and brief clearance misses but still ignores turning, airborne, low-Hz and unknown-clearance/hand feeds. Crouch-jump detection fits gravity-compensated launches from recent ground contact with quiet tracked hands and requires repeated boosted launches; moving/climbing hands, single launches, missing hand data and scaled legitimate avatars stay clean.
 
-When a finding fires, the plugin records an 8-second 640x360 clip at 10 fps using an offscreen camera aimed at the suspect (the hidden local camera is not used), packs frames as RGB565 and writes a pending JSON file to `%TEMP%\AutoRefCheatClips`. Pending clips retry until uploaded and are capped at 3 files. The plugin POSTs the JSON to the local agent at `http://127.0.0.1:38471/autoref/cheat-clip`; the agent accepts up to 80 frames / 48 MiB raw and encodes it to H.264 MP4 with FFmpeg (`FFMPEG_PATH`, setup's private `ffmpeg\bin\ffmpeg.exe`, or `ffmpeg` on `PATH`) using `-preset medium -crf 18 -profile:v high -pix_fmt yuv420p` and forwards the encoded clip to the cloud with `Authorization: Bearer <AGENT_TOKEN>`. **MP4 is required:** there is no animated GIF fallback, and the cloud rejects GIF uploads. If FFmpeg is missing the agent returns HTTP 503 and the plugin keeps the clip pending instead of sending a GIF. `setup.ps1` downloads FFmpeg essentials into the helper folder, writes `FFMPEG_PATH` to `.env`, and restarts the helper. The cloud never returns the cheating webhook URL in API responses; `/health` only reports `cheatWebhookConfigured`.
+When a finding fires, the plugin first asks the local agent for an OBS Replay Buffer clip via `POST http://127.0.0.1:38471/autoref/cheat-alert` (metadata only). If OBS saves the replay, the agent accepts, the plugin skips its own camera capture, and the agent transcodes the OBS MP4 with FFmpeg to H.264 (video only, no audio) under the 8 MiB Discord/cloud limit and forwards it to `POST /autoref/cheat-clip` with `Authorization: Bearer <AGENT_TOKEN>`. Adaptive attempts lower CRF/resolution until the file fits. If OBS is not configured/running, the Replay Buffer is inactive, FFmpeg is missing, or the save fails, the agent returns `accepted:false` and the plugin falls back to its own 8-second 640x360 RGB565 camera clip at 10 fps aimed at the suspect (the hidden local camera is not used), written to `%TEMP%\AutoRefCheatClips` and POSTed to the local agent at `http://127.0.0.1:38471/autoref/cheat-clip`. Pending fallback clips retry until uploaded and are capped at 3 files. That path encodes with `-preset medium -crf 18 -profile:v high -pix_fmt yuv420p`. **MP4 is required:** there is no animated GIF fallback, and the cloud rejects GIF uploads.
+
+OBS setup (optional, on the host laptop): install OBS and FFmpeg, enable **Tools -> WebSocket Server Settings -> Enable WebSocket server**, set a password, and set `OBS_WEBSOCKET_URL` (default `ws://127.0.0.1:4455`) plus `OBS_WEBSOCKET_PASSWORD` in the helper `.env`. Turn on the Replay Buffer before matches and keep it running (a 15-30 second buffer is a good evidence window). OBS WebSocket credentials stay only in the local `.env`, are never logged or included in the host bundle, and are never sent to the cloud. `setup.ps1` downloads FFmpeg essentials into the helper folder, writes `FFMPEG_PATH` and OBS env keys to `.env` while preserving existing values, and restarts the helper. The local agent root (`http://127.0.0.1:38471/`) shows whether OBS is configured and its last replay result. The cloud never returns the cheating webhook URL in API responses; `/health` only reports `cheatWebhookConfigured`.
 League data comes from `data/league.json` (Season X, 28 teams, standings, bracket, champions, plus the retired team list used to derive retired captains' team history). The Discord bot reads the same file for `/autoref league` and the season rules line in `/autoref code`.
 
 ### Automatic season and team-applications sync
@@ -206,6 +208,7 @@ Copy this folder to the PC, or at least:
 
 - `agent.js`
 - `clip-encode.js`
+- `obs-replay.js`
 - `game-control.js`
 - `command-state.js`
 - `package.json`
@@ -218,9 +221,11 @@ RAILWAY_URL=https://your-service.up.railway.app
 AGENT_TOKEN=the-same-token-as-railway
 LOCAL_PORT=38471
 FFMPEG_PATH=C:/path/to/ffmpeg/bin/ffmpeg.exe
+OBS_WEBSOCKET_URL=ws://127.0.0.1:4455
+OBS_WEBSOCKET_PASSWORD=your-obs-websocket-password
 ```
 
-`setup.ps1` / `Setup.bat` installs FFmpeg automatically and fills in `FFMPEG_PATH`; run it again after updating the host files so the helper restarts with the new FFmpeg path. Cheating clips are only uploaded as MP4.
+`setup.ps1` / `Setup.bat` installs FFmpeg automatically, fills in `FFMPEG_PATH`, and preserves existing OBS WebSocket values in `.env`; run it again after updating the host files so the helper restarts with the new files. Cheating clips are only uploaded as MP4. OBS Replay Buffer is used when `OBS_WEBSOCKET_PASSWORD` is set and OBS is running with the WebSocket server enabled; otherwise AutoRef uses the in-game camera fallback clip.
 
 Start it:
 
