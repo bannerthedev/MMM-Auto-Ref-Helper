@@ -18,11 +18,15 @@ const rankings = require('./rankings');
 
 const DISCORD_API = 'https://discord.com/api/v10';
 const DISCORD_CLIENT_ID = (process.env.DISCORD_CLIENT_ID || '1578572263429505185').trim();
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 256 * 1024;
 // MP4/GIF clip encoded as base64 plus metadata: an 8 MB clip is ~10.7 MB of base64.
 const CHEAT_CLIP_BODY_BYTES = 12 * 1024 * 1024;
 const STATS_FILE = (process.env.PLAYER_STATS_FILE || path.join(__dirname, 'data', 'player-stats.json')).trim();
+// Player sessions live beside the stats file (normally on the Railway /data volume)
+// so closing the browser, restarting the service or redeploying does not sign players out.
+function sessionsFilePath() {
+  return (process.env.PLAYER_SESSIONS_FILE || path.join(path.dirname(STATS_FILE), 'player-sessions.json')).trim();
+}
 // CORS: the API uses bearer tokens (never cookies), so any site origin can call
 // it safely. Reflecting the caller's origin keeps https://mmmleague.org, the
 // www host, local previews, and Cloudflare Pages preview URLs all working.
@@ -31,7 +35,8 @@ const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*')
   .map((s) => s.trim())
   .filter(Boolean);
 
-const sessions = new Map();      // token  -> { userId, expiresAt }
+const sessions = new Map();      // token  -> { userId, createdAt, expiresAt, profile }
+const revokedTokens = new Set(); // sha256(token) values explicitly signed out
 const players = new Map();       // userId -> aggregate record
 const processedMatches = new Map(); // matchId -> summary (prevents double-counted retries)
 let statsUpdatedAt = '';
@@ -352,7 +357,80 @@ function saveStats() {
   }
 }
 
+function loadSessions() {
+  sessions.clear();
+  revokedTokens.clear();
+  const file = sessionsFilePath();
+  try {
+    if (!fs.existsSync(file)) return;
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (raw && Array.isArray(raw.revoked)) {
+      for (const hash of raw.revoked) if (/^[0-9a-f]{64}$/i.test(String(hash || ''))) revokedTokens.add(String(hash).toLowerCase());
+    }
+    const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.sessions) ? raw.sessions : []);
+    const now = Date.now();
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const token = String(item.token || '').trim();
+      const userId = String(item.userId || '').trim();
+      if (!token || !/^\d{1,25}$/.test(userId)) continue;
+      const expiresAt = Number(item.expiresAt) || 0;
+      if (expiresAt > 0 && expiresAt < now) continue;
+      const rawProfile = item.profile && typeof item.profile === 'object' ? item.profile : {};
+      const profile = {
+        name: String(rawProfile.name || '').slice(0, 120),
+        username: String(rawProfile.username || '').slice(0, 80),
+        avatar: String(rawProfile.avatar || '').slice(0, 500),
+        banner: String(rawProfile.banner || '').slice(0, 500),
+      };
+      sessions.set(token, {
+        userId,
+        createdAt: item.createdAt ? String(item.createdAt) : new Date(now).toISOString(),
+        expiresAt: 0,
+        profile,
+      });
+    }
+  } catch (err) {
+    console.warn('[sessions] Could not read session file:', err.message);
+  }
+}
+
+function saveSessions() {
+  const file = sessionsFilePath();
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const payload = {
+      updatedAt: new Date().toISOString(),
+      sessions: Array.from(sessions.entries()).map(([token, session]) => ({
+        token,
+        userId: session.userId,
+        createdAt: session.createdAt || '',
+        expiresAt: 0,
+        profile: session.profile || null,
+      })),
+      revoked: Array.from(revokedTokens).slice(-5000),
+    };
+    const tmp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n');
+    fs.renameSync(tmp, file);
+    return true;
+  } catch (err) {
+    console.warn('[sessions] Could not save session file:', err.message);
+    return false;
+  }
+}
+
+function sessionProfileFromRecord(record) {
+  return {
+    name: String(record && record.name || ''),
+    username: String(record && record.username || ''),
+    avatar: String(record && record.avatar || ''),
+    banner: String(record && record.banner || ''),
+  };
+}
+
 loadStats();
+loadSessions();
 
 function corsHeaders(req) {
   const origin = req.headers.origin;
@@ -404,6 +482,100 @@ function readBody(req, maxBytes = MAX_BODY_BYTES) {
 
 function issueToken() {
   return crypto.randomBytes(32).toString('hex');
+}
+
+// Signed, non-expiring player session tokens. The server still keeps a session
+// map (so "Log out" can revoke a token), but a valid signed token can restore a
+// session even if the Railway volume is reset or the service restarts without
+// its session file. This keeps players signed in "no matter what".
+let cachedSessionSecret = null;
+function sessionSecret() {
+  if (cachedSessionSecret) return cachedSessionSecret;
+  const envSecret = String(
+    process.env.SESSION_SECRET
+    || process.env.DISCORD_CLIENT_SECRET
+    || process.env.DISCORD_TOKEN
+    || process.env.BOT_API_KEY
+    || process.env.AGENT_TOKEN
+    || ''
+  ).trim();
+  if (envSecret) {
+    cachedSessionSecret = crypto.createHash('sha256').update('mmm-player-session:' + envSecret).digest();
+    return cachedSessionSecret;
+  }
+  const secretFile = path.join(path.dirname(sessionsFilePath()), '.player-session-secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const saved = fs.readFileSync(secretFile, 'utf8').trim();
+      if (/^[0-9a-f]{64}$/i.test(saved)) {
+        cachedSessionSecret = Buffer.from(saved, 'hex');
+        return cachedSessionSecret;
+      }
+    }
+    const generated = crypto.randomBytes(32);
+    fs.mkdirSync(path.dirname(secretFile), { recursive: true });
+    fs.writeFileSync(secretFile, generated.toString('hex') + '\n', { mode: 0o600 });
+    cachedSessionSecret = generated;
+    return cachedSessionSecret;
+  } catch (err) {
+    console.warn('[sessions] Could not read/write session secret file:', err.message);
+    cachedSessionSecret = crypto.randomBytes(32);
+    return cachedSessionSecret;
+  }
+}
+
+function base64UrlEncode(buffer) {
+  return Buffer.from(buffer).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function base64UrlDecode(text) {
+  const normalized = String(text || '').replace(/-/g, '+').replace(/_/g, '/');
+  const padded = normalized + '='.repeat((4 - (normalized.length % 4)) % 4);
+  return Buffer.from(padded, 'base64');
+}
+
+function createPersistentToken(userId, profile, createdAt) {
+  const payload = {
+    v: 1,
+    u: String(userId || ''),
+    n: String(profile && profile.name || '').slice(0, 120),
+    un: String(profile && profile.username || '').slice(0, 80),
+    a: String(profile && profile.avatar || '').slice(0, 500),
+    b: String(profile && profile.banner || '').slice(0, 500),
+    t: String(createdAt || new Date().toISOString()),
+  };
+  const body = base64UrlEncode(Buffer.from(JSON.stringify(payload), 'utf8'));
+  const signature = base64UrlEncode(crypto.createHmac('sha256', sessionSecret()).update('s1.' + body).digest());
+  return 's1.' + body + '.' + signature;
+}
+
+function verifyPersistentToken(token) {
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3 || parts[0] !== 's1') return null;
+  const expected = base64UrlEncode(crypto.createHmac('sha256', sessionSecret()).update('s1.' + parts[1]).digest());
+  if (!timingSafeEqualText(parts[2], expected)) return null;
+  try {
+    const data = JSON.parse(base64UrlDecode(parts[1]).toString('utf8'));
+    const userId = String(data && data.u || '').trim();
+    if (!/^\d{1,25}$/.test(userId)) return null;
+    return {
+      userId,
+      createdAt: String(data.t || new Date().toISOString()),
+      expiresAt: 0,
+      profile: {
+        name: String(data.n || '').slice(0, 120),
+        username: String(data.un || '').slice(0, 80),
+        avatar: String(data.a || '').slice(0, 500),
+        banner: String(data.b || '').slice(0, 500),
+      },
+    };
+  } catch (err) {
+    return null;
+  }
+}
+
+function tokenHash(token) {
+  return crypto.createHash('sha256').update(String(token || '')).digest('hex');
 }
 
 function timingSafeEqualText(a, b) {
@@ -1857,9 +2029,37 @@ async function handleSiteApi(req, res, deps) {
     try { await syncDiscordTeam(record); } catch (err) { console.warn('[player] Could not sync Discord team role:', err && err.message ? err.message : err); }
     // Discord OAuth already proves account ownership, so issue the player
     // session directly instead of sending a second verification code by DM.
-    const sessionToken = issueToken();
-    sessions.set(sessionToken, { userId: String(user.id), expiresAt: Date.now() + SESSION_TTL_MS });
-    sendJson(res, 200, { userId: String(user.id), token: sessionToken, expiresIn: SESSION_TTL_MS / 1000 }, req);
+    // Sessions have no expiry and are saved beside the stats file so closing
+    // the browser or restarting/redeploying the helper keeps players signed in.
+    const createdAt = new Date().toISOString();
+    const profile = sessionProfileFromRecord(record);
+    const sessionToken = createPersistentToken(String(user.id), profile, createdAt);
+    sessions.set(sessionToken, {
+      userId: String(user.id),
+      createdAt,
+      expiresAt: 0,
+      profile,
+    });
+    const saved = saveSessions();
+    sendJson(res, 200, {
+      userId: String(user.id),
+      token: sessionToken,
+      expiresIn: 0,
+      persistent: true,
+      ...(saved ? {} : { warning: 'Session saved in memory only; set PLAYER_SESSIONS_FILE on a persistent volume.' }),
+    }, req);
+    return true;
+  }
+
+  if (method === 'POST' && pathname === '/auth/logout') {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+    if (token) {
+      revokedTokens.add(tokenHash(token));
+      sessions.delete(token);
+      saveSessions();
+    }
+    sendJson(res, 200, { ok: true }, req);
     return true;
   }
 
@@ -1872,14 +2072,42 @@ async function handleSiteApi(req, res, deps) {
     const header = req.headers.authorization || '';
     const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
     if (!token) { sendJson(res, 401, { error: 'Sign in required.' }, req); return true; }
-    const session = sessions.get(token);
-    if (!session || session.expiresAt < Date.now()) {
-      sessions.delete(token);
-      sendJson(res, 401, { error: 'Session expired.' }, req);
+    let session = sessions.get(token);
+    if (!session) {
+      // Self-heal: a valid signed token still identifies the player even if
+      // the session store was wiped or the service restarted without it.
+      const recovered = revokedTokens.has(tokenHash(token)) ? null : verifyPersistentToken(token);
+      if (recovered) {
+        session = recovered;
+        sessions.set(token, session);
+        saveSessions();
+      }
+    }
+    if (!session) {
+      sendJson(res, 401, { error: 'Sign in required.' }, req);
       return true;
     }
-    const record = players.get(session.userId);
-    if (!record) { sendJson(res, 404, { error: 'Player record not found.' }, req); return true; }
+    if (session.expiresAt && session.expiresAt < Date.now()) {
+      sessions.delete(token);
+      saveSessions();
+      sendJson(res, 401, { error: 'Sign in required.' }, req);
+      return true;
+    }
+    let record = players.get(session.userId);
+    if (!record) {
+      // Recover the player record from the saved session profile if the stats
+      // file was reset; the login itself must still survive.
+      const profile = session.profile || {};
+      record = blankPlayer(session.userId);
+      record.name = profile.name || record.name;
+      record.username = profile.username || record.username;
+      record.avatar = profile.avatar || record.avatar;
+      record.banner = profile.banner || record.banner;
+      mergeLeagueHistory(record);
+      record.updatedAt = new Date().toISOString();
+      players.set(record.id, record);
+      saveStats();
+    }
     try { await syncDiscordTeam(record); } catch (err) { console.warn('[player] Could not sync Discord team role:', err && err.message ? err.message : err); }
     sendJson(res, 200, privatePlayer(record), req);
     return true;
@@ -1893,7 +2121,7 @@ async function handleSiteApi(req, res, deps) {
         'Verified match statistics submitted by MMM referees and the Auto Ref',
       ],
       use: 'Only to authenticate players, display verified league statistics and operate the MMM player portal.',
-      retention: 'Player session tokens expire after 7 days.',
+      retention: 'Player session tokens stay on the server and in the browser until you sign out; they do not expire on their own.',
       contact: 'Open a ticket in the official MMM Discord: https://discord.gg/mmml',
     }, req);
     return true;
@@ -1920,5 +2148,30 @@ module.exports = {
     publicPlayer,
     privatePlayer,
     hasPublishedData,
+    sessions: {
+      get filePath() { return sessionsFilePath(); },
+      createToken(userId, profile, createdAt) { return createPersistentToken(userId, profile, createdAt); },
+      verifyToken(token) { return verifyPersistentToken(token); },
+      clear() { sessions.clear(); revokedTokens.clear(); },
+      set(token, userId, profile) {
+        sessions.set(String(token), {
+          userId: String(userId),
+          createdAt: new Date().toISOString(),
+          expiresAt: 0,
+          profile: profile || { name: '', username: '', avatar: '', banner: '' },
+        });
+      },
+      seed(token, userId, profile) {
+        sessions.set(String(token), {
+          userId: String(userId),
+          createdAt: new Date().toISOString(),
+          expiresAt: 0,
+          profile: profile || { name: '', username: '', avatar: '', banner: '' },
+        });
+        return saveSessions();
+      },
+      has(token) { return sessions.has(String(token)); },
+      reload() { loadSessions(); },
+    },
   },
 };

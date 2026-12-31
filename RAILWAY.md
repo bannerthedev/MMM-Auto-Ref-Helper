@@ -16,6 +16,8 @@ Set these Railway variables:
 - `DISCORD_CLIENT_ID` — OAuth2 client ID (`1578572263429505185` for MMM Auto Ref Helper).
 - `DISCORD_CLIENT_SECRET` — optional. Website sign-in uses OAuth2 PKCE, so no client secret is required; set it only if you want the older secret-based fallback.
 - `DISCORD_REDIRECT_URI` — default website redirect (`https://mmmleague.org/`).
+- `PLAYER_SESSIONS_FILE` — optional path for saved player sign-ins (defaults to `player-sessions.json` beside `PLAYER_STATS_FILE`).
+- `SESSION_SECRET` — optional secret used to sign persistent player session tokens (falls back to the existing Discord/bot secrets).
 - `ALLOWED_ORIGINS` — comma-separated site origins allowed to call the API directly, or `*` to allow any origin (`https://mmmleague.org,https://www.mmmleague.org,http://localhost:4173`, or `*`). Auth uses bearer tokens instead of cookies, so reflecting any origin is safe; the API reflects the caller's `Origin` for CORS.
 
 ## Roster, bans and the match result webhook
@@ -44,7 +46,7 @@ The same Railway service also serves the MMM League website API:
 - `GET /health` — bot + league health check (includes `discordOnline`, `botOnline`, and `discordTag`, e.g. `MMM Auto Ref Helper#9997`)
 - `GET /public/season`, `/public/teams`, `/public/standings`, `/public/bracket`, `/public/champions`, `/public/league`
 - `GET /public/player-stats` — verified player stats (no Discord IDs in the public feed)
-- `POST /auth/discord`, `GET /player/me` — Discord OAuth sign-in; the session token is issued directly (no DM verification code)
+- `POST /auth/discord`, `GET /player/me`, `POST /auth/logout` — Discord OAuth sign-in; the session token is issued directly (no DM verification code). Sessions never expire: the token is kept in the browser's `localStorage` (plus a cached profile so the portal still shows the signed-in player while the helper is briefly unreachable) and saved server-side to `PLAYER_SESSIONS_FILE` (defaults to `player-sessions.json` next to `PLAYER_STATS_FILE`, i.e. `/data/player-sessions.json` on Railway). Tokens are also HMAC-signed with `SESSION_SECRET` (falling back to `DISCORD_CLIENT_SECRET`, `DISCORD_TOKEN`, `BOT_API_KEY` or `AGENT_TOKEN`), so a player stays signed in across browser restarts, helper restarts/redeploys and even if the session file is lost. Only the explicit **Log out** button revokes a token.
 - `GET /privacy` — privacy policy
 - `GET /admin/player-stats`, `PUT /admin/player-stats`, `DELETE /admin/player-stats/:discordId` — staff stats sync, authenticated with `x-api-key` (or `Authorization: Bearer`) matching `BOT_API_KEY` or `AGENT_TOKEN`
 - `POST /autoref/player-stats` — Auto Ref agent sync endpoint, authenticated with `Authorization: Bearer <AGENT_TOKEN>`

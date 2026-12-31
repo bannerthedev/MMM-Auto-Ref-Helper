@@ -12,6 +12,12 @@ const bracketSync = require('./bracket-sync');
 const bracketPoints = require('./bracket-points');
 const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./autoref-status');
 
+// Keep site API tests isolated from the real data/ files (players, sessions, live league).
+const siteTestDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mmm-site-test-'));
+process.env.PLAYER_STATS_FILE = path.join(siteTestDir, 'player-stats.json');
+process.env.PLAYER_SESSIONS_FILE = path.join(siteTestDir, 'player-sessions.json');
+process.env.TEAM_STATS_FILE = path.join(siteTestDir, 'team-stats.json');
+
 (async () => {
   assert.strictEqual(STEAM_URI, 'steam://rungameid/1533390');
 
@@ -1803,9 +1809,88 @@ const { createStatusTracker, parseAgentEvent, parseCommandLine } = require('./au
     assert.strictEqual(legacyInfo.season.totalTags, 12);
   }
 
+  // ---------------------------------------------------------------- persistent player sign-in
+  {
+    const siteApi = require('./site-api');
+    const { handleSiteApi, _test } = siteApi;
+    const sessions = _test.sessions;
+    function callAuthApi(method, urlPath, headers) {
+      return new Promise((resolve, reject) => {
+        const res = {
+          status: 0,
+          headers: {},
+          writeHead(status, responseHeaders) { this.status = status; Object.assign(this.headers, responseHeaders || {}); },
+          end(body) { resolve({ status: this.status, headers: this.headers, body: body == null ? '' : String(body) }); },
+        };
+        handleSiteApi({ url: urlPath, method, headers: headers || {} }, res, {})
+          .then((handled) => { if (!handled) reject(new Error('not handled')); })
+          .catch(reject);
+      });
+    }
+
+    sessions.clear();
+    const userId = '1101643714033623120';
+    const profile = {
+      name: 'Banner Player',
+      username: 'banner1234',
+      avatar: 'https://cdn.discordapp.com/avatars/1101643714033623120/a.png',
+      banner: '',
+    };
+    const token = sessions.createToken(userId, profile, new Date().toISOString());
+    assert.ok(token.startsWith('s1.'));
+    const verified = sessions.verifyToken(token);
+    assert.ok(verified);
+    assert.strictEqual(verified.userId, userId);
+    assert.strictEqual(verified.expiresAt, 0);
+    assert.strictEqual(verified.profile.name, 'Banner Player');
+    // Tampered tokens are rejected.
+    assert.strictEqual(sessions.verifyToken(token.slice(0, -2) + (token.endsWith('aa') ? 'bb' : 'aa')), null);
+    assert.strictEqual(sessions.verifyToken('not-a-token'), null);
+
+    // Saving a session writes a non-expiring record and survives a restart.
+    assert.strictEqual(sessions.seed(token, userId, profile), true);
+    assert.ok(fs.existsSync(sessions.filePath));
+    const saved = JSON.parse(fs.readFileSync(sessions.filePath, 'utf8'));
+    assert.strictEqual(saved.sessions.length, 1);
+    assert.strictEqual(saved.sessions[0].token, token);
+    assert.strictEqual(saved.sessions[0].expiresAt, 0);
+
+    let me = await callAuthApi('GET', '/player/me', { authorization: 'Bearer ' + token });
+    assert.strictEqual(me.status, 200);
+    let meBody = JSON.parse(me.body);
+    assert.strictEqual(meBody.id, userId);
+    assert.strictEqual(meBody.name, 'Banner Player');
+
+    // Simulated server restart / redeploy: in-memory sessions reload from disk.
+    sessions.clear();
+    sessions.reload();
+    me = await callAuthApi('GET', '/player/me', { authorization: 'Bearer ' + token });
+    assert.strictEqual(me.status, 200);
+
+    // Even if the sessions file is lost, the signed token restores the session.
+    sessions.clear();
+    try { fs.rmSync(sessions.filePath, { force: true }); } catch { }
+    me = await callAuthApi('GET', '/player/me', { authorization: 'Bearer ' + token });
+    assert.strictEqual(me.status, 200);
+    assert.ok(fs.existsSync(sessions.filePath), 'recovered session should be re-saved');
+
+    // Explicit sign-out revokes the token permanently (even against self-heal).
+    const out = await callAuthApi('POST', '/auth/logout', { authorization: 'Bearer ' + token });
+    assert.strictEqual(out.status, 200);
+    const afterLogout = JSON.parse(fs.readFileSync(sessions.filePath, 'utf8'));
+    assert.strictEqual(afterLogout.sessions.length, 0);
+    assert.strictEqual(afterLogout.revoked.length, 1);
+    sessions.clear();
+    sessions.reload();
+    me = await callAuthApi('GET', '/player/me', { authorization: 'Bearer ' + token });
+    assert.strictEqual(me.status, 401);
+    assert.strictEqual((await callAuthApi('GET', '/player/me', { authorization: 'Bearer invalid' })).status, 401);
+  }
+
   const running = await gorillaTagRunning();
   assert.strictEqual(typeof running, 'boolean');
 
+  try { fs.rmSync(siteTestDir, { recursive: true, force: true }); } catch { }
   console.log('PASS  helper game-control, command-state, rules, bans, clips and webhook checks');
 })().catch((err) => {
   console.error(err);
